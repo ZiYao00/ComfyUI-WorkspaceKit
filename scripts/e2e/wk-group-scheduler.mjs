@@ -25,8 +25,8 @@ async function job(id){
  const r=await fetch(BASE+"/api/jobs/"+id);assert.equal(r.status,200);
  const data=await r.json();assert.equal(data.id,id);return data;
 }
-const state=()=>page.evaluate(()=>structuredClone(window.Workspace2CanvasGroups._executionPlanPanel.controller.state));
-const completed=async()=>{await page.waitForFunction(()=>!window.Workspace2CanvasGroups._executionPlanPanel.controller.running&&["completed","failed","stopped","unconfirmed"].includes(window.Workspace2CanvasGroups._executionPlanPanel.controller.state.status),null,{timeout:120000});return state();};
+const state=()=>page.evaluate(()=>structuredClone(window.Workspace2CanvasGroups._groupPlanRuntime.controller.state));
+const completed=async()=>{await page.waitForFunction(()=>!window.Workspace2CanvasGroups._groupPlanRuntime.controller.running&&["completed","failed","stopped","unconfirmed"].includes(window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.status),null,{timeout:120000});return state();};
 try{
  page=await browser.newPage({viewport:{width:1600,height:1000}});
  page.on("pageerror",e=>report.errors.push(e.stack||e.message));
@@ -49,17 +49,17 @@ try{
     const n=app.graph.getNodeById(id);n.widgets.find(w=>w.name==="control_after_generate").value="fixed";
   }
   const targets=Object.fromEntries(Object.entries(result).map(([k,v])=>[k,wk._getGroupExecutionTargets([v]).map(t=>t.executionId)]));
-  await app.extensionManager.command.execute("WorkspaceKit.CanvasGroups.ExecutionPlan");
+  const plan=window.LiteGraph.createNode("WorkspaceKit/GroupExecutionPlan");plan.pos=[1120,90];plan.size=[750,500];app.graph.add(plan);app.canvas.setDirty(true,true);
   return {ids:result,targets};
  },prompt);
  assert.deepEqual(groups.targets,{A:["3"],B:["5"],C:["8"]});
- const panel=page.getByTestId("wk-group-plan");
+ const panel=page.getByTestId("wk-group-plan-node");
  await panel.waitFor({state:"visible"});
  const select=panel.locator(".wk-plan-tools select");
  async function add(gid){await select.selectOption(gid);await page.getByTestId("wk-plan-add").click();}
  const row=i=>panel.locator('[data-step-index="'+i+'"]');
  await add(groups.ids.A);await add(groups.ids.C);await add(groups.ids.B);
- await row(2).getByRole("button",{name:"↑",exact:true}).click();
+ await row(2).locator("button").first().click();
  assert.match(await row(1).innerText(),/P3 B/);
  await row(2).locator('input[type="checkbox"]').uncheck();
  await row(0).locator('input[type="number"]').nth(0).fill("2");
@@ -72,7 +72,7 @@ try{
  await page.getByTestId("wk-plan-add-union").click();
  await page.getByTestId("wk-plan-loops").fill("2");await page.getByTestId("wk-plan-loops").press("Tab");
  await page.getByTestId("wk-plan-start").click();
- await page.waitForFunction(()=>window.Workspace2CanvasGroups._executionPlanPanel.controller.running||window.Workspace2CanvasGroups._executionPlanPanel.controller.state.status==="completed",null,{timeout:15000});
+ await page.waitForFunction(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.running||window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.status==="completed",null,{timeout:15000});
  const result=await completed();
  assert.equal(result.status,"completed",JSON.stringify(result));
  assert.equal(result.done,8);assert.equal(result.total,8);
@@ -86,13 +86,13 @@ try{
  const snapshot=await page.evaluate(()=>window.app.graph.getNodeById(1).widgets.find(w=>w.name==="value").value);
  assert.equal(snapshot,31,"explicit policies must not mutate live fixed widget");
  report.cases.push({name:"actual UI add/reorder/disable/union/repeat/loop/delay and fixed/increment",status:"PASS",values,ids:result.jobs.map(j=>j.promptId)});
- await page.screenshot({path:join(lab,"p3-execution-plan.png")});
+ await page.screenshot({path:join(lab,"g4-p3-execution-plan.png")});
  // Run the actual controller with a scoped random integer; live and unrelated
  // inputs are untouched, and the backend snapshot records the submitted value.
  const random=await page.evaluate(async({A})=>{
    const wk=window.Workspace2CanvasGroups,n=window.app.graph.getNodeById(1),w=n.widgets.find(x=>x.name==="value");
    const old={min:w.options.min,max:w.options.max};w.options.min=0;w.options.max=1000;
-   try{return await wk._executionPlanPanel.controller.start({steps:[{groupIds:[A],repeat:3,seedPolicy:"randomize",label:"random"}]});}
+   try{return await wk._groupPlanRuntime.controller.start({steps:[{groupIds:[A],repeat:3,seedPolicy:"randomize",label:"random"}]});}
    finally{w.options.min=old.min;w.options.max=old.max;}
  },groups.ids);
  assert.equal(random.status,"completed",JSON.stringify(random));assert.equal(random.done,3);
@@ -116,7 +116,7 @@ try{
    const listener=()=>{if(armed){armed=false;queueMicrotask(()=>void app.queuePrompt(0,1,{queueNodeIds:foreignTargets}));}};
    api.addEventListener("promptQueueing",listener);
    try{
-     const run=await wk._executionPlanPanel.controller.start({steps:[{groupIds:[A],label:"owned"}]});
+     const run=await wk._groupPlanRuntime.controller.start({steps:[{groupIds:[A],label:"owned"}]});
      return {run,foreignId,restored:api.queuePrompt===tracking};
    }finally{api.removeEventListener("promptQueueing",listener);if(api.queuePrompt===tracking)api.queuePrompt=orig;}
  },groups.ids);
@@ -125,8 +125,8 @@ try{
  assert.equal((await job(identity.foreignId)).status,"completed");
  report.cases.push({name:"real same-target foreign queue identity",status:"PASS",foreignId:identity.foreignId,ownedId:identity.run.jobs[0].promptId});
  // Cancel a real delayed sequence via UI, no active task to interrupt.
- await page.evaluate(({A})=>{const wk=window.Workspace2CanvasGroups;window._p3Run=wk._executionPlanPanel.controller.start({steps:[{groupIds:[A],repeat:2,delayMs:10000,label:"stop delay"}]});},groups.ids);
- await page.waitForFunction(()=>window.Workspace2CanvasGroups._executionPlanPanel.controller.state.status==="delay");
+ await page.evaluate(({A})=>{const wk=window.Workspace2CanvasGroups;window._p3Run=wk._groupPlanRuntime.controller.start({steps:[{groupIds:[A],repeat:2,delayMs:10000,label:"stop delay"}]});},groups.ids);
+ await page.waitForFunction(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.status==="delay");
  await page.getByTestId("wk-plan-stop").click();
  const stopped=await page.evaluate(()=>window._p3Run);
  assert.equal(stopped.status,"stopped");assert.equal(stopped.done,1);assert.equal(stopped.jobs.length,1);assert.equal(stopped.cancelResult,null);
@@ -135,7 +135,7 @@ try{
  const failed=await page.evaluate(async({B,C})=>{
    const app=window.app,wk=window.Workspace2CanvasGroups;
    const widget=app.graph.getNodeById(4).widgets.find(w=>w.name==="expression");const old=widget.value;widget.value="a / 0";
-   try{return await wk._executionPlanPanel.controller.start({steps:[{groupIds:[B],label:"error"},{groupIds:[C],label:"never"}]});}
+   try{return await wk._groupPlanRuntime.controller.start({steps:[{groupIds:[B],label:"error"},{groupIds:[C],label:"never"}]});}
    finally{widget.value=old;}
  },groups.ids);
  assert.equal(failed.status,"failed",JSON.stringify(failed));assert.equal(failed.jobs.length,1);assert.equal(failed.done,0);
@@ -144,4 +144,4 @@ try{
  assert.deepEqual(report.errors,[]);
  report.status="PASS";
 }catch(e){report.status="FAIL";report.error=e.stack;console.error(e.stack);process.exitCode=1;}
-finally{await browser.close();await writeFile(join(lab,"p3-scheduler-results.json"),JSON.stringify(report,null,2),"utf8");console.log(JSON.stringify(report));}
+finally{await browser.close();await writeFile(join(lab,"g4-p3-scheduler-regression.json"),JSON.stringify(report,null,2),"utf8");console.log(JSON.stringify(report));}

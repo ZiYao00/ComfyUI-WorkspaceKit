@@ -150,7 +150,7 @@ export function createNativeToWorkspaceKitConversionPlan({ archive, nativeGroupI
             ...(archived ? clone(archived) : {}),
             ...(!archived ? CONVERTED_STYLE : {}),
             id,
-            title: String(native.title || archived?.title || "Group"),
+            title: String(native.title ?? archived?.title ?? "Group"),
             nodeIds,
             allowEmpty: nodeIds.length === 0,
             bounds,
@@ -158,6 +158,8 @@ export function createNativeToWorkspaceKitConversionPlan({ archive, nativeGroupI
                 || archived?.headerBgColor
                 || DEFAULT_STYLE.headerBgColor,
             nativeGroupColor: native.color || archived?.nativeGroupColor || null,
+            nativeSourceId: archived?.nativeSourceId ?? native.id,
+            ...(native.flags ? {nativeFlags:clone(native.flags)} : {}),
         };
         if (archived) restoredGroupIds.push(id);
         else newGroupIds.push(id);

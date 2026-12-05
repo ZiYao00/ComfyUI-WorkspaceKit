@@ -143,8 +143,8 @@ assert.doesNotMatch(
 );
 assert.equal(
   (groups.match(/isNodeInsideGroup\(/g) || []).length,
-  6,
-  "one import plus the five node-membership/control call sites"
+  4,
+  "membership and all three drag geometry call sites retain the same centre rule; legacy mode geometry was removed"
 );
 assert.ok(
   (groups.match(/self\.syncNodeMembership\(group, group\.bounds\)/g) || []).length >= 4,

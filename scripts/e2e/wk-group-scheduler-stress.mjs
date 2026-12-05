@@ -49,12 +49,12 @@ try{
   app.canvas.ds.scale=.65;app.canvas.ds.offset=[20,20];
   app.canvas.deselectAllNodes();app.canvas.selectItems([1,2,3].map(id=>app.graph.getNodeById(id)));await wk.createGroupFromSelection();
   const A=Object.keys(wk.groups)[0];app.canvas.deselectAllNodes();app.canvas.selectItems([app.graph.getNodeById(4)]);await wk.createGroupFromSelection();
-  const B=Object.keys(wk.groups).find(id=>id!==A);wk.clearGroupSelection();app.canvas.deselectAllNodes();wk.openExecutionPlan();
+  const B=Object.keys(wk.groups).find(id=>id!==A);wk.clearGroupSelection();app.canvas.deselectAllNodes();
   return {A,B};
  });
  // The backend, not a mock, runs 100 unique requests in alternating order.
  const start=Date.now();
- const stress=await page.evaluate(({A,B})=>window.Workspace2CanvasGroups._executionPlanPanel.controller.start({steps:[{groupIds:[A],seedPolicy:"increment",label:"A"},{groupIds:[B],seedPolicy:"increment",label:"B"}],loops:50}),fixture);
+ const stress=await page.evaluate(({A,B})=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.start({steps:[{groupIds:[A],seedPolicy:"increment",label:"A"},{groupIds:[B],seedPolicy:"increment",label:"B"}],loops:50}),fixture);
  assert.equal(stress.status,"completed",JSON.stringify({status:stress.status,error:stress.error,done:stress.done}));assert.equal(stress.done,100);
  const ids=stress.jobs.map(j=>j.promptId);assert.equal(new Set(ids).size,100);
  let last=null;
@@ -77,15 +77,16 @@ try{
  // The native request can be submitted while the other user's job runs.
  await page.evaluate(({A})=>{
    const wk=window.Workspace2CanvasGroups;
-   window._p3CancelRun=wk._executionPlanPanel.controller.start({steps:[{groupIds:[A],repeat:2,label:"pending cancellation"}]});
+   window._p3CancelRun=wk._groupPlanRuntime.controller.start({steps:[{groupIds:[A],repeat:2,label:"pending cancellation"}]});
  },fixture);
- await page.waitForFunction(()=>Boolean(window.Workspace2CanvasGroups._executionPlanPanel.controller.state.current?.promptId),null,{timeout:15000});
- const owned=await page.evaluate(()=>window.Workspace2CanvasGroups._executionPlanPanel.controller.state.current.promptId);
+ await page.waitForFunction(()=>Boolean(window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.current?.promptId),null,{timeout:15000});
+ const owned=await page.evaluate(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.current.promptId);
  const sentinel=await post(other.p,[other.target]);
  const q=(await req("/queue")).data;
  const before={running:q.queue_running.map(x=>x[1]),pending:q.queue_pending.map(x=>x[1])};
  assert.ok(before.pending.includes(owned)||before.running.includes(owned),"cancel fixture completed before action");
- await page.getByTestId("wk-plan-stop").click();
+ // Controller-level cancellation regression; actual node Stop is exercised in the node UI regression.
+  await page.evaluate(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.stop());
  const stopped=await page.evaluate(()=>window._p3CancelRun);
  assert.equal(stopped.status,"stopped");assert.equal(stopped.done,0);
  assert.equal(stopped.cancelResult.id,owned);assert.equal(stopped.cancelResult.accepted,true,JSON.stringify(stopped));
@@ -95,7 +96,7 @@ try{
  assert.ok(!q2.queue_pending.some(x=>x[1]===owned)&&!q2.queue_running.some(x=>x[1]===owned));
  const ownJob=await req("/api/jobs/"+owned);
  assert.ok(ownJob.status===404||ownJob.data.status==="cancelled","owned task not cancelled");
- report.cases.push({name:"actual targeted Stop with unrelated jobs preserved",status:"PASS",before,owned,blocker,sentinel,sentinelOutput:155,ownedHttpStatus:ownJob.status,ownedState:ownJob.data.status});
+ report.cases.push({name:"controller targeted Stop with unrelated jobs preserved",status:"PASS",before,owned,blocker,sentinel,sentinelOutput:155,ownedHttpStatus:ownJob.status,ownedState:ownJob.data.status});
  assert.deepEqual(report.pageErrors,[]);report.status="PASS";
 }catch(e){report.status="FAIL";report.error=e.stack;console.error(e.stack);process.exitCode=1;}
-finally{await browser.close();await writeFile(join(lab,"p3-scheduler-stress.json"),JSON.stringify(report,null,2),"utf8");console.log(JSON.stringify(report));}
+finally{await browser.close();await writeFile(join(lab,"g4-p3-scheduler-stress.json"),JSON.stringify(report,null,2),"utf8");console.log(JSON.stringify(report));}

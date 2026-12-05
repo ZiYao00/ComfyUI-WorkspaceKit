@@ -11,6 +11,7 @@ import {
   keyComboFromEvent,
   readCommandBindings,
   resolveBoundCommand,
+  resetGroupCommandBindings,
   setCommandBinding,
 } from "../entry/ui/command-bindings.js";
 
@@ -32,6 +33,8 @@ assert.equal(WORKSPACE_COMMAND.OPEN_THEME, undefined);
 assert.equal(Object.hasOwn(defaults, "workspace.openTheme"), false);
 assert.equal(formatKeyCombo(defaults[WORKSPACE_COMMAND.SAVE_TEMPLATE]), "Alt + C");
 assert.equal(formatKeyCombo(defaults[WORKSPACE_COMMAND.CREATE_GROUP]), "Ctrl + G");
+assert.equal(formatKeyCombo(defaults[WORKSPACE_COMMAND.CREATE_NATIVE_GROUP]), "Ctrl + Shift + G");
+assert.equal(resolveBoundCommand({code:"KeyG",key:"G",ctrlKey:true,shiftKey:true},defaults),WORKSPACE_COMMAND.CREATE_NATIVE_GROUP);
 assert.equal(formatKeyCombo(defaults[WORKSPACE_COMMAND.UNGROUP]), "Shift + G");
 
 const shift4 = { code: "Digit4", key: "4", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false };
@@ -91,4 +94,13 @@ setCommandBinding(WORKSPACE_COMMAND.OPEN_NODES, null, storage);
 saved = readCommandBindings(storage);
 assert.equal(saved[WORKSPACE_COMMAND.OPEN_NODES], null);
 
+const isolated=createStorage();
+setCommandBinding(WORKSPACE_COMMAND.OPEN_NODES,captured,isolated);
+setCommandBinding(WORKSPACE_COMMAND.CREATE_GROUP,null,isolated);
+assert.ok(resetGroupCommandBindings(isolated));
+assert.equal(formatKeyCombo(readCommandBindings(isolated)[WORKSPACE_COMMAND.OPEN_NODES]),"Ctrl + Shift + K");
+assert.equal(formatKeyCombo(readCommandBindings(isolated)[WORKSPACE_COMMAND.CREATE_GROUP]),"Ctrl + G");
+const occupied=createStorage({[COMMAND_BINDINGS_STORAGE_KEY]:JSON.stringify({version:1,bindings:{[WORKSPACE_COMMAND.OPEN_NODES]:defaults[WORKSPACE_COMMAND.CREATE_NATIVE_GROUP]}})});
+assert.equal(readCommandBindings(occupied)[WORKSPACE_COMMAND.CREATE_NATIVE_GROUP],null);
+assert.equal(resetGroupCommandBindings(occupied),false);
 console.log("WorkspaceKit unified command bindings contract passed.");

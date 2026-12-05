@@ -17,6 +17,7 @@ const EXPECTED_DEFAULTS = Object.freeze({
   "workspace.openLayout": "Shift + 4",
   "template.saveSelection": "Alt + C",
   "group.create": "Ctrl + G",
+  "group.createNative": "Ctrl + Shift + G",
   "group.ungroup": "Shift + G",
 });
 
@@ -66,8 +67,8 @@ async function main() {
         button.dataset.workspace2CommandBinding,
         button.textContent?.trim() || "",
       ]));
-      const pointerRows = [...document.querySelectorAll("[data-workspace2-group-pointer-action]")].map((row) => ({
-        action: row.dataset.workspace2GroupPointerAction,
+      const pointerRows = [...document.querySelectorAll("[data-workspace2-group-pointer-gesture]")].map((row) => ({
+        gesture: row.dataset.workspace2GroupPointerGesture,
         values: [...row.querySelectorAll("select")].map((select) => select.value),
       }));
       const activeNav = document.querySelector('.workspace2-settings-nav-button.is-active')?.dataset.workspace2SettingsPage || "";
@@ -76,12 +77,12 @@ async function main() {
     });
 
     assert.equal(report.activeNav, "shortcuts");
-    assert.equal(Object.keys(report.bindings).length, 7);
+    assert.equal(Object.keys(report.bindings).length, 8);
     assert.deepEqual(report.bindings, EXPECTED_DEFAULTS);
     assert.deepEqual(report.pointerRows, [
-      { action: "group.toggleIgnore", values: ["control", "left"] },
-      { action: "group.toggleDisable", values: ["alt", "left"] },
-      { action: "group.toggleSelection", values: ["shift", "left"] },
+      { gesture: "none", values: ["group.toggleIgnore"] },
+      { gesture: "control", values: ["group.toggleDisable"] },
+      { gesture: "alt", values: ["group.disabled"] },
     ]);
 
     // Internal conflict: assigning Nodes to Shift+4 must name the existing

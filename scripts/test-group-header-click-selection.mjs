@@ -75,10 +75,10 @@ for (const forbidden of ["document", "window", "app.", "localStorage", "addEvent
    selection made startDrag take its multi-drag branch and carry unrelated
    nodes across the canvas. */
 const groups = readFileSync(new URL("../entry/workspace2_canvas_groups.js", import.meta.url), "utf8");
-assert.match(groups, /resolveHeaderClickSelection\(\{\s*hasModifier: hasSelectionModifier\(e\),\s*isAlreadySelected: self\.selectedGroupIds\.has\(group\.id\),\s*\}\)/,
-  "the header mousedown must ask the pure module, passing the live modifier and selection state");
-assert.match(groups, /if \(plan === HEADER_CLICK_SELECTION\.RESET\) \{\s*app\?\.canvas\?\.deselectAllNodes\?\.\(\);\s*self\.selectOnlyGroup\(group\.id\);/,
-  "a reset must clear ComfyUI's native node selection before selecting only this group");
+assert.match(groups, /resolveHeaderClickSelection\(\{\s*hasModifier: hasSelectionModifier\(e\),\s*isAlreadySelected: this\.selectedGroupIds\.has\(gid\),\s*\}\)/,
+  "unified frame selection must still consult live modifiers and selection");
+assert.match(groups, /if \(plan === HEADER_CLICK_SELECTION\.RESET\) \{\s*app\?\.canvas\?\.deselectAllNodes\?\.\(\);\s*this\.selectOnlyGroup\(gid\);/,
+  "reset still clears native and WK selection before a drag");
 
 /* ── 8. bringToFront must not move the element in the DOM ──
    Re-appending a node between mousedown and mouseup makes the browser abandon
@@ -96,5 +96,6 @@ assert.match(bringToFront[1], /el\.style\.zIndex = String\(self\._frontZ\)/,
 assert.match(groups, /_frontZ: 5,/, "the counter must start at the markup's base z-index");
 
 /* ── 9. The double-click listener must still be wired to the plan ── */
-assert.match(groups, /headerEl\.addEventListener\('dblclick', e => \{[\s\S]*?self\.selectGroupContents\(group\.id\);/,
-  "the header must still select its full contents on double-click");
+assert.match(groups, /onDoubleClick: context => \{[\s\S]*?this\.selectGroupContents\(context\.gid\);/,
+  "unified double-click must still select full contents");
+assert.match(groups, /surface\.addEventListener\('pointerdown'/,"the shared header/border gesture owner must be wired");

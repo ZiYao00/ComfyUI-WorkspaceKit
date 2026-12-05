@@ -78,35 +78,41 @@ export function createSettingsDialogSections({
       settingsHelp(t("settings.shortcuts.conflictScope")),
     ]);
 
+    const groupShortcutSettings = settingsSection(t("settings.groups.keyboard"), [
+      ...commandRows("groups"),
+      settingsHelp(t("settings.groups.takeover")),
+    ]);
     const groupPointerOptions = typeof groupPointerShortcutOptions === "function" ? groupPointerShortcutOptions() : [];
-    const groupPointerShortcuts = typeof settingsPointerBinding === "function" && Array.isArray(groupPointerOptions)
-      ? settingsSection(t("settings.groupPointerShortcuts"), [
-        ...groupPointerOptions.map((shortcut) => settingsPointerBinding(
-          shortcut.label,
-          shortcut.action,
-          shortcut.modifier,
-          shortcut.button,
-          {
-            modifierOptions: shortcut.modifierOptions,
-            buttonOptions: shortcut.buttonOptions,
-            onChange: shortcut.onChange,
-          },
-        )),
-      ])
-      : null;
+    const migrationHint = settingsHelp(t("settings.groups.migrationWarning"));
+    if(migrationHint.dataset)migrationHint.dataset.workspace2GroupPointerMigration="";
+    migrationHint.hidden=!groupPointerOptions.migrationIssues?.length;
+    const groupPointerShortcuts = settingsSection(t("settings.groupPointerShortcuts"), [
+      ...groupPointerOptions.map(shortcut=>{
+        const row=settingsSelect(shortcut.label,shortcut.value,shortcut.choices,shortcut.onChange);
+        if(row.dataset)row.dataset.workspace2GroupPointerGesture=shortcut.gesture;
+        return row;
+      }),
+      settingsHelp(t("settings.groups.fixedGestures")),
+      migrationHint,
+    ]);
+    const groupResetSettings = settingsSection(t("settings.shortcuts.management"),[
+      settingsActionButton("restore",t("settings.groups.reset"),async()=>{
+        if(await commandOptions.restoreGroups?.()===false)return;
+        groupPointerOptions.restoreDefaults?.();
+      }),
+    ]);
 
     const restoreShortcutRow = document.createElement("div");
     restoreShortcutRow.className = "workspace2-settings-action-row";
     const restoreShortcutButton = settingsActionButton("restore", t("settings.shortcuts.restoreDefaults"), () => {
       commandOptions.restoreDefaults?.();
-      groupPointerOptions.restoreDefaults?.();
     });
     restoreShortcutRow.append(restoreShortcutButton);
     const shortcutManagement = settingsSection(t("settings.shortcuts.management"), [restoreShortcutRow]);
     // `shortcuts` remains a compatibility alias for callers that expect one
     // primary shortcuts section; the page itself mounts the structured list.
     const shortcuts = shortcutPanelSettings;
-    const shortcutSections = [shortcutPanelSettings, shortcutActionSettings, groupPointerShortcuts, shortcutManagement].filter(Boolean);
+    const shortcutSections = [shortcutPanelSettings, shortcutActionSettings, shortcutManagement].filter(Boolean);
 
     const workflowOpenSettings = settingsSection(t("settings.workflowOpen"), [
       settingsRange(t("settings.recentWorkflows"), workflowRecentLimit(), {
@@ -241,6 +247,7 @@ export function createSettingsDialogSections({
         // button decides its own enabled state and disabled reason.
         const status = settingsHelp("");
         let conversionInFlight = false;
+        let scope = "all";
         const toNativeButton = settingsActionButton("archiveTray", t("groups.convertToNative"), () => runConversion("native"), { variant: "warning" });
         const toWorkspaceKitButton = settingsActionButton("restore", t("groups.convertToWorkspaceKit"), () => runConversion("workspacekit"), { variant: "warning" });
 
@@ -254,6 +261,8 @@ export function createSettingsDialogSections({
           const workspaceKitCount = Number(info?.workspaceKitGroupCount || 0);
           const nativeGroupCount = Number(info?.nativeGroupCount || 0);
           const totalGroups = workspaceKitCount + nativeGroupCount;
+          const wkTargets = info?.workspaceKitTargetCount ?? workspaceKitCount;
+          const nativeTargets = info?.nativeTargetCount ?? nativeGroupCount;
           if (conversionInFlight || info?.isConverting) {
             return { canConvert: false, unavailable: t("groups.convertUnavailableLoading") };
           }
@@ -266,12 +275,14 @@ export function createSettingsDialogSections({
           if (direction === "native") {
             // Forward needs WorkspaceKit overlays to convert. If everything is
             // already native, the forward action would be a no-op.
-            if (workspaceKitCount > 0) return { canConvert: true, unavailable: "" };
+            if (wkTargets > 0) return { canConvert: true, unavailable: "" };
+            if(scope === "selected" && workspaceKitCount) return {canConvert:false,unavailable:t("groups.convertNoSelection")};
             return { canConvert: false, unavailable: t("groups.convertUnavailableAllNative") };
           }
           // Reverse needs native groups to convert. If everything is already
           // WorkspaceKit, the reverse action would be a no-op.
-          if (nativeGroupCount > 0) return { canConvert: true, unavailable: "" };
+          if (nativeTargets > 0) return { canConvert: true, unavailable: "" };
+          if(scope === "selected" && nativeGroupCount) return {canConvert:false,unavailable:t("groups.convertNoSelection")};
           return { canConvert: false, unavailable: t("groups.convertUnavailableAllWorkspaceKit") };
         };
 
@@ -302,7 +313,7 @@ export function createSettingsDialogSections({
         };
 
         const refreshStatus = ({ preserveMessage = false } = {}) => {
-          const info = getGroupRepresentationInfo() || {};
+          const info = getGroupRepresentationInfo(scope) || {};
           if (!preserveMessage) status.textContent = statusText(info);
           const nativeState = directionState(info, "native");
           const workspaceKitState = directionState(info, "workspacekit");
@@ -325,6 +336,7 @@ export function createSettingsDialogSections({
           const current = refreshStatus();
           const currentState = direction === "workspacekit" ? current.workspaceKitState : current.nativeState;
           const unchanged = currentState.canConvert
+            && current.info.scope === info.scope
             && current.info.graph === info.graph
             && current.info.workspaceKitGroupCount === info.workspaceKitGroupCount
             && current.info.nativeGroupCount === info.nativeGroupCount
@@ -373,8 +385,9 @@ export function createSettingsDialogSections({
         const buttons = document.createElement("div");
         buttons.className = "workspace2-settings-action-buttons";
         buttons.append(toNativeButton, toWorkspaceKitButton);
+        const scopeRow=settingsSelect(t("groups.conversionScope"),scope,[{value:"all",label:t("groups.convertAll")},{value:"selected",label:t("groups.convertSelected")}],value=>{scope=value;refreshStatus();});
         refreshStatus();
-        return settingsSection(t("groups.representation"), [settingsHelp(t("groups.representationHelp")), status, buttons]);
+        return settingsSection(t("groups.representation"), [settingsHelp(t("groups.representationHelp")), status, buttons, scopeRow]);
       })()
       : null;
 
@@ -396,6 +409,8 @@ export function createSettingsDialogSections({
       shortcutActionSettings,
       shortcutManagement,
       groupPointerShortcuts,
+      groupShortcutSettings,
+      groupResetSettings,
       workflowSettings,
       workflowOpenSettings,
       workflowSaveSettings,

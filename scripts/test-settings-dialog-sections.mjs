@@ -62,17 +62,12 @@ const commandOptions = [
   },
 ];
 commandOptions.restoreDefaults = () => actions.push(["restoreCommandBindings"]);
+commandOptions.restoreGroups = () => { actions.push(["restoreGroupCommandBindings"]); return true; };
 
 const pointerOptions = [
-  {
-    action: "group.toggleIgnore",
-    label: "Ignore group",
-    modifier: "control",
-    button: "left",
-    modifierOptions: [{ value: "control", label: "Ctrl" }, { value: "disabled", label: "Disabled" }],
-    buttonOptions: [{ value: "left", label: "Left" }, { value: "right", label: "Right" }],
-    onChange: (part, value) => actions.push(["groupPointer", part, value]),
-  },
+  {gesture:"none",label:"Plain click",value:"group.toggleIgnore",
+    choices:[{value:"group.toggleIgnore",label:"Ignore"},{value:"group.disabled",label:"Off"}],
+    onChange:value=>actions.push(["groupPointer",value])},
 ];
 pointerOptions.restoreDefaults = () => actions.push(["restorePointerBindings"]);
 
@@ -164,6 +159,8 @@ assert.deepEqual(Object.keys(sections), [
   "shortcutActionSettings",
   "shortcutManagement",
   "groupPointerShortcuts",
+  "groupShortcutSettings",
+  "groupResetSettings",
   "workflowSettings",
   "workflowOpenSettings",
   "workflowSaveSettings",
@@ -182,18 +179,20 @@ assert.deepEqual(Object.keys(sections), [
   "versionInfo",
 ]);
 
-assert.equal(sections.shortcutSections.length, 4);
+assert.equal(sections.shortcutSections.length, 3);
 assert.equal(sections.shortcutPanelSettings.title, "settings.shortcuts.panels");
 assert.equal(sections.shortcutPanelSettings.children[1].kind, "keybinding");
 assert.equal(sections.shortcutPanelSettings.children[1].commandId, "workspace.openWorkflows");
 sections.shortcutPanelSettings.children[1].options.onClear();
 assert.deepEqual(actions.shift(), ["clearShortcut", "workspace.openWorkflows"]);
 assert.equal(sections.shortcutActionSettings.children[0].commandId, "template.saveSelection");
-assert.equal(sections.groupPointerShortcuts.children[0].kind, "pointer-binding");
-sections.groupPointerShortcuts.children[0].options.onChange("button", "right");
-assert.deepEqual(actions.shift(), ["groupPointer", "button", "right"]);
+assert.equal(sections.groupPointerShortcuts.children[0].kind, "select");
+sections.groupPointerShortcuts.children[0].onChange("group.disabled");
+assert.deepEqual(actions.shift(), ["groupPointer", "group.disabled"]);
 sections.shortcutManagement.children[0].children[0].onClick();
 assert.deepEqual(actions.shift(), ["restoreCommandBindings"]);
+await sections.groupResetSettings.children[0].onClick();
+assert.deepEqual(actions.shift(), ["restoreGroupCommandBindings"]);
 assert.deepEqual(actions.shift(), ["restorePointerBindings"]);
 
 assert.equal(sections.groupSettings, sections.groupRepresentation, "Groups page should expose conversion without the legacy Ctrl+G toggle");
@@ -321,7 +320,7 @@ assert.match(String(failedConversion.children[1].textContent), /groups\.convertF
 conversionFailure = null;
 
 const entry = await readFile(new URL("../entry/entry.js", import.meta.url), "utf8");
-assert.match(entry, /selectSettingsPage\(settingPages\[0\]\.id\)/);
+assert.match(entry, /selectSettingsPage\(typeof initialPage === "string" && pageButtons\.has\(initialPage\) \? initialPage : settingPages\[0\]\.id\)/, "Valid deep links must select the requested page, otherwise the default page");
 assert.doesNotMatch(entry, /selectSettingsPage\("common"\)/);
 assert.match(entry, /id:\s*"layout"[\s\S]{0,260}sections:\s*\[layoutSettings, layoutToolSettings\]/, "Layout must own Quick access and Tools sections");
 assert.match(entry, /id:\s*"shortcuts"[\s\S]{0,260}shortcutSections/, "Shortcuts page must mount the unified command/gesture sections");

@@ -12,6 +12,7 @@ export const WORKSPACE_COMMAND = Object.freeze({
   OPEN_LAYOUT: "workspace.openLayout",
   SAVE_TEMPLATE: "template.saveSelection",
   CREATE_GROUP: "group.create",
+  CREATE_NATIVE_GROUP: "group.createNative",
   UNGROUP: "group.ungroup",
 });
 
@@ -60,13 +61,19 @@ export const COMMAND_BINDING_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({
     commandId: WORKSPACE_COMMAND.CREATE_GROUP,
-    group: "actions",
+    group: "groups",
     labelKey: "settings.shortcuts.commands.createGroup",
     defaultCombo: combo("KeyG", "g", { ctrl: true }),
   }),
   Object.freeze({
+    commandId: WORKSPACE_COMMAND.CREATE_NATIVE_GROUP,
+    group: "groups",
+    labelKey: "settings.shortcuts.commands.createNativeGroup",
+    defaultCombo: combo("KeyG", "g", { ctrl: true, shift: true }),
+  }),
+  Object.freeze({
     commandId: WORKSPACE_COMMAND.UNGROUP,
-    group: "actions",
+    group: "groups",
     labelKey: "settings.shortcuts.commands.ungroup",
     defaultCombo: combo("KeyG", "g", { shift: true }),
   }),
@@ -255,6 +262,8 @@ export function normalizeCommandBindings(candidate, { applyLegacy = false, stora
       if (storage.getItem?.(key) === "0") normalized[commandId] = null;
     }
   }
+  // Adding a new default must not steal a pre-existing explicit WK binding.
+  if (!Object.hasOwn(rawBindings, WORKSPACE_COMMAND.CREATE_NATIVE_GROUP) && findInternalBindingConflict(WORKSPACE_COMMAND.CREATE_NATIVE_GROUP, normalized[WORKSPACE_COMMAND.CREATE_NATIVE_GROUP], normalized)) normalized[WORKSPACE_COMMAND.CREATE_NATIVE_GROUP] = null;
   return normalized;
 }
 
@@ -283,6 +292,16 @@ export function setCommandBinding(commandId, nextCombo, storage = globalThis.loc
   if (!DEFINITION_BY_ID.has(id)) return readCommandBindings(storage);
   const bindings = readCommandBindings(storage);
   bindings[id] = nextCombo === null ? null : normalizeKeyCombo(nextCombo);
+  return writeCommandBindings(bindings, storage);
+}
+
+export function resetGroupCommandBindings(storage = globalThis.localStorage) {
+  const bindings = readCommandBindings(storage);
+  for (const definition of COMMAND_BINDING_DEFINITIONS.filter(d => d.group === "groups")) {
+    const conflict = findInternalBindingConflict(definition.commandId, definition.defaultCombo, bindings);
+    if (conflict && DEFINITION_BY_ID.get(conflict)?.group !== "groups") return false;
+  }
+  for (const definition of COMMAND_BINDING_DEFINITIONS.filter(d => d.group === "groups")) bindings[definition.commandId] = cloneCombo(definition.defaultCombo);
   return writeCommandBindings(bindings, storage);
 }
 

@@ -4,7 +4,7 @@ import { pinyin as pinyinPro } from "./pinyin-pro.esm.js";
 // browser can retain a failed ES-module evaluation for the old query key; a
 // fresh key lets a normal page refresh fetch the repaired module and preserves
 // the independent sidebar-registration boundary in this entry module.
-import { workspace2CanvasGroups } from "./workspace2_canvas_groups.js?v=20261205_groups_p3_r1";
+import { workspace2CanvasGroups } from "./workspace2_canvas_groups.js?v=20261205_groups_g4_r1";
 import { installRgthreeFastGroupsBridge } from "./integrations/rgthree-fast-groups.js?v=20260804_native_group_color_r1";
 import { publishWorkspaceKitPanelApi, registerPendingWorkspaceKitPanelProviders } from "./integrations/panel-api.js";
 import { getBuiltinWorkspaceKitProviders } from "./integrations/builtin-provider-registration.js";
@@ -105,18 +105,18 @@ import {
   keyComboSignature,
   readCommandBindings,
   resetCommandBindings,
+  resetGroupCommandBindings,
   resolveBoundCommand,
   setCommandBinding,
-} from "./ui/command-bindings.js?v=20260830_unified_input_bindings_r1";
+} from "./ui/command-bindings.js?v=20261205_g1";
 import {
-  GROUP_POINTER_ACTIONS,
-  GROUP_POINTER_BUTTON,
-  GROUP_POINTER_MODIFIER,
-  findGroupPointerBindingConflict,
+  CONFIGURABLE_GESTURES,
+  CLICK_ACTIONS,
+  readGroupPointerConfig,
   readGroupPointerBindings,
   resetGroupPointerBindings,
   setGroupPointerBinding,
-} from "./canvas-groups/pointer-actions.js?v=20260830_unified_input_bindings_r1";
+} from "./canvas-groups/pointer-actions.js?v=20261205_g1";
 // Settings controls and sections change their return contracts independently.
 // Keep their cache keys aligned with entry.js to avoid a refreshed entry using
 // an older child module from a long-lived ComfyUI browser session.
@@ -124,7 +124,7 @@ import { createSettingsControls } from "./settings/controls.js?v=20260830_unifie
 // Bump this query when the section return contract changes. ComfyUI browser
 // sessions can retain an imported child module after entry.js has refreshed;
 // an old section factory would otherwise omit a newly added section.
-import { createSettingsDialogSections } from "./settings/dialog-sections.js?v=20260830_unified_input_bindings_r1";
+import { createSettingsDialogSections } from "./settings/dialog-sections.js?v=20261205_g3";
 import { createSettingsDialogShell } from "./settings/dialog-shell.js";
 import { configureI18n, getLocale, t as translate } from "./core/i18n.js";
 import { FALLBACK_STRINGS } from "./core/fallback-strings.js";
@@ -1320,6 +1320,16 @@ function executeWorkspaceBoundCommand(commandId) {
     case WORKSPACE_COMMAND.CREATE_GROUP:
       workspace2CanvasGroups.createGroupFromSelection?.();
       return true;
+    case WORKSPACE_COMMAND.CREATE_NATIVE_GROUP: {
+      const manager = app.extensionManager?.command;
+      const id = "Comfy.Graph.GroupSelectedNodes";
+      if (!manager?.commands?.some(command => command.id === id)) {
+        void workspace2Notice({title: t("settings.nav.groups"), message: t("settings.groups.nativeCommandUnavailable")});
+        return true;
+      }
+      void Promise.resolve(manager.execute(id)).catch(error => console.error("[WorkspaceKit] Native group creation",error));
+      return true;
+    }
     case WORKSPACE_COMMAND.UNGROUP:
       workspace2CanvasGroups.ungroupSelection?.();
       return true;
@@ -1332,11 +1342,13 @@ function setupWorkspaceShortcuts() {
   if (setupWorkspaceShortcuts.ready) return;
   setupWorkspaceShortcuts.ready = true;
   const handler = (event) => {
-    if (event.workspace2Handled || event.repeat || isEditableTarget(event.target)) return;
+    if (event.workspace2Handled || event.isComposing || isEditableTarget(event.target) || event.target?.closest?.("select, .workspace2-settings-dialog, .xzg-settings-modal")) return;
     const commandId = resolveBoundCommand(event, readCommandBindings(localStorage));
-    if (!commandId) return;
-    const handled = executeWorkspaceBoundCommand(commandId);
-    if (!handled) return;
+    const reservedGroupKey = event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && (event.code === "KeyG" || (!event.code && event.key?.toLowerCase() === "g"));
+    // WK owns the original native Ctrl+G while enabled, including key repeats
+    // and an explicitly cleared WK binding. Do not persist a native unbinding.
+    if (!commandId && !reservedGroupKey) return;
+    if (!event.repeat && commandId && !executeWorkspaceBoundCommand(commandId)) return;
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
@@ -1456,73 +1468,37 @@ function commandShortcutOptions() {
     resetCommandBindings(localStorage);
     refreshCommandBindingControls();
   };
+  options.restoreGroups = async () => {
+    if (!resetGroupCommandBindings(localStorage)) {
+      await workspace2Notice({title:t("settings.nav.groups"),message:t("settings.groups.resetConflict")});
+      return false;
+    }
+    refreshCommandBindingControls();
+    return true;
+  };
   return options;
 }
 
 function refreshGroupPointerControls() {
   const bindings = readGroupPointerBindings(localStorage);
-  for (const row of workspaceState.settingsElement?.querySelectorAll?.("[data-workspace2-group-pointer-action]") || []) {
-    const action = row.dataset.workspace2GroupPointerAction;
-    const binding = bindings[action];
-    const modifier = row.querySelector?.("[data-workspace2-group-pointer-part='modifier']");
-    const button = row.querySelector?.("[data-workspace2-group-pointer-part='button']");
-    if (modifier && binding) modifier.value = binding.modifier;
-    if (button && binding) button.value = binding.button;
+  for (const row of workspaceState.settingsElement?.querySelectorAll?.("[data-workspace2-group-pointer-gesture]") || []) {
+    const select=row.querySelector("select");
+    if(select)select.value=bindings[row.dataset.workspace2GroupPointerGesture];
   }
-}
-
-async function assignGroupPointerBinding(action, nextBinding) {
-  const bindings = readGroupPointerBindings(localStorage);
-  const conflictAction = findGroupPointerBindingConflict(action, nextBinding, bindings);
-  if (conflictAction) {
-    const confirmed = await workspace2Confirm({
-      title: t("settings.shortcuts.pointerConflictTitle"),
-      message: t("settings.shortcuts.pointerConflictMessage", {
-        current: t(`settings.groupPointerActions.${conflictAction}`),
-        next: t(`settings.groupPointerActions.${action}`),
-      }),
-      confirmText: t("settings.shortcuts.useAnyway"),
-    });
-    if (!confirmed) {
-      refreshGroupPointerControls();
-      return false;
-    }
-  }
-  setGroupPointerBinding(action, nextBinding, localStorage, { clearConflict: true });
-  refreshGroupPointerControls();
-  return true;
+  const migration=workspaceState.settingsElement?.querySelector?.("[data-workspace2-group-pointer-migration]");
+  if(migration)migration.hidden=!readGroupPointerConfig(localStorage).issues.length;
 }
 
 function groupPointerShortcutOptions() {
-  const bindings = readGroupPointerBindings(localStorage);
-  const modifierOptions = [
-    { value: GROUP_POINTER_MODIFIER.CONTROL, label: t("settings.groupPointerModifiers.controlShort") },
-    { value: GROUP_POINTER_MODIFIER.ALT, label: t("settings.groupPointerModifiers.altShort") },
-    { value: GROUP_POINTER_MODIFIER.SHIFT, label: t("settings.groupPointerModifiers.shiftShort") },
-    { value: GROUP_POINTER_MODIFIER.NONE, label: t("settings.groupPointerModifiers.none") },
-    { value: GROUP_POINTER_MODIFIER.DISABLED, label: t("settings.groupPointerModifiers.disabled") },
-  ];
-  const buttonOptions = [
-    { value: GROUP_POINTER_BUTTON.LEFT, label: t("settings.groupPointerButtons.left") },
-    { value: GROUP_POINTER_BUTTON.RIGHT, label: t("settings.groupPointerButtons.right") },
-    { value: GROUP_POINTER_BUTTON.MIDDLE, label: t("settings.groupPointerButtons.middle") },
-  ];
-  const options = GROUP_POINTER_ACTIONS.map((action) => ({
-    action,
-    label: t(`settings.groupPointerActions.${action}`),
-    modifier: bindings[action].modifier,
-    button: bindings[action].button,
-    modifierOptions,
-    buttonOptions,
-    onChange: (part, value) => {
-      const current = readGroupPointerBindings(localStorage)[action];
-      return assignGroupPointerBinding(action, { ...current, [part]: value });
-    },
+  const config=readGroupPointerConfig(localStorage);
+  const labels={none:"settings.groups.plainClick",control:"settings.groupPointerModifiers.control",alt:"settings.groupPointerModifiers.alt"};
+  const choices=CLICK_ACTIONS.map(action=>({value:action,label:t(`settings.groupPointerActions.${action}`)}));
+  const options=CONFIGURABLE_GESTURES.map(gesture=>({
+    gesture,label:t(labels[gesture]),value:config.bindings[gesture],choices,
+    onChange:action=>{setGroupPointerBinding(gesture,action,localStorage);refreshGroupPointerControls();},
   }));
-  options.restoreDefaults = () => {
-    resetGroupPointerBindings(localStorage);
-    refreshGroupPointerControls();
-  };
+  options.migrationIssues=config.issues;
+  options.restoreDefaults=()=>{resetGroupPointerBindings(localStorage);refreshGroupPointerControls();};
   return options;
 }
 
@@ -1911,18 +1887,18 @@ const { buildSettingsDialogSections } = createSettingsDialogSections({
     danger: true,
   }),
   buildDataManagementSection: createWorkspaceDataManagementSection,
-  getGroupRepresentationInfo: () => workspace2CanvasGroups.getConversionInfo?.() || { representation: "workspacekit", workspaceKitGroupCount: 0 },
+  getGroupRepresentationInfo: (scope) => workspace2CanvasGroups.getConversionInfo?.(scope) || { representation: "workspacekit", workspaceKitGroupCount: 0 },
   convertGroupsToNative: (snapshot) => workspace2CanvasGroups.convertCurrentWorkflowToNative?.(snapshot),
-  convertGroupsToWorkspaceKit: () => workspace2CanvasGroups.convertCurrentWorkflowToWorkspaceKit?.(),
+  convertGroupsToWorkspaceKit: (snapshot) => workspace2CanvasGroups.convertCurrentWorkflowToWorkspaceKit?.(snapshot),
   confirmConvertGroupsToNative: (info) => workspace2Confirm({
     title: t("groups.representation"),
-    message: t("groups.convertToNativeConfirm", { count: Number(info?.workspaceKitGroupCount || 0) }),
+    message: t("groups.convertToNativeConfirm", { count: Number(info?.workspaceKitTargetCount ?? info?.workspaceKitGroupCount ?? 0) }),
     confirmText: t("groups.convertToNative"),
     danger: true,
   }),
   confirmConvertGroupsToWorkspaceKit: (info) => workspace2Confirm({
     title: t("groups.representation"),
-    message: t("groups.convertToWorkspaceKitConfirm", { count: Number(info?.nativeGroupCount || 0) }),
+    message: t("groups.convertToWorkspaceKitConfirm", { count: Number(info?.nativeTargetCount ?? info?.nativeGroupCount ?? 0) }),
     confirmText: t("groups.convertToWorkspaceKit"),
     danger: true,
   }),
@@ -1946,7 +1922,9 @@ function formatTimestamp(timestamp) {
   }
 }
 
-function openWorkspaceSettings() {
+function openWorkspaceSettings(initialPage = "appearance") {
+  // Group-modal deep links can open Settings before any WK sidebar render.
+  styles();
   closeWorkspaceSettings();
   const { backdrop, dialog, header } = buildSettingsDialogShell({ onClose: closeWorkspaceSettings });
 
@@ -1963,6 +1941,9 @@ function openWorkspaceSettings() {
     nodeCache,
     dataManagement,
     groupRepresentation,
+    groupShortcutSettings,
+    groupPointerShortcuts,
+    groupResetSettings,
     about,
     versionInfo,
   } = buildSettingsDialogSections();
@@ -1978,7 +1959,7 @@ function openWorkspaceSettings() {
   // `dividerBefore` renders a separator line above that entry.
   const settingPages = [
     { id: "appearance", label: t("settings.nav.appearance"), description: t("settings.page.appearance"), icon: "settings.nav.appearance", sections: [sidebarTabs, backgroundEffect, panelDisplay].filter(Boolean) },
-    { id: "groups", label: t("settings.nav.groups"), description: t("settings.page.groups"), icon: "settings.nav.groups", dividerBefore: true, sections: [groupRepresentation].filter(Boolean) },
+    { id: "groups", label: t("settings.nav.groups"), description: t("settings.page.groups"), icon: "settings.nav.groups", dividerBefore: true, sections: [groupShortcutSettings, groupPointerShortcuts, groupRepresentation, groupResetSettings].filter(Boolean) },
     { id: "layout", label: t("settings.nav.layout"), description: t("settings.page.layout"), icon: "settings.nav.layout", sections: [layoutSettings, layoutToolSettings].filter(Boolean) },
     { id: "workflows", label: t("settings.nav.workflows"), description: t("settings.page.workflows"), icon: "settings.nav.workflows", sections: [workflowOpenSettings, workflowSaveSettings].filter(Boolean) },
     { id: "templates", label: t("settings.nav.templates"), description: t("settings.page.templates"), icon: "settings.nav.templates", sections: [templateSettings].filter(Boolean) },
@@ -2040,7 +2021,7 @@ function openWorkspaceSettings() {
     pageButtons.set(page.id, button);
     pageElements.set(page.id, pageElement);
   }
-  selectSettingsPage(settingPages[0].id);
+  selectSettingsPage(typeof initialPage === "string" && pageButtons.has(initialPage) ? initialPage : settingPages[0].id);
   settingsLayout.append(settingsNav, settingsPagesElement);
   dialog.append(header, settingsLayout);
   backdrop.append(dialog);
@@ -2075,6 +2056,7 @@ function openWorkspaceSettings() {
 }
 
 function registerWorkspace2CanvasGroupCommands() {
+  workspace2CanvasGroups.openShortcutSettings = () => openWorkspaceSettings("groups");
   const commandStore = app.extensionManager?.command;
   if (!Array.isArray(commandStore?.commands)) {
     return;
@@ -9324,11 +9306,6 @@ app.registerExtension({
   name: EXTENSION_NAME,
   commands: [
     {
-      id: "WorkspaceKit.CanvasGroups.ExecutionPlan",
-      label: "WorkspaceKit: Group execution plan",
-      function: () => workspace2CanvasGroups.openExecutionPlan(),
-    },
-    {
       id: "Workspace2.CanvasGroups.CreateGroup",
       label: "WorkspaceKit: Create canvas group",
       function: () => {
@@ -9349,10 +9326,6 @@ app.registerExtension({
   getCanvasMenuItems() {
     return [
       null,
-      {
-        content: `${WORKSPACE2_MENU_MARK}${menuLabel("groups.plan.title", "Group execution plan")}`,
-        callback: () => workspace2CanvasGroups.openExecutionPlan(),
-      },
       {
         content: `${WORKSPACE2_MENU_MARK}${menuLabel("groups.menuCreateSelected", "Group Selected Nodes")}`,
         callback: () => {
@@ -9412,6 +9385,18 @@ app.registerExtension({
   init() {
     workspace2CanvasGroups.init();
   },
+  registerCustomNodes() {
+    workspace2CanvasGroups.registerGroupPlanNode();
+  },
+  // Frontend-only definitions are generated from LiteGraph registration by
+  // ComfyUI. Give only our own node a readable bilingual search label.
+  beforeRegisterVueAppNodeDefs(defs) {
+    const plan = defs.find(def => def.name === "WorkspaceKit/GroupExecutionPlan");
+    if (plan) {
+      plan.display_name = "WK Group Execution Plan / 编组执行计划";
+      plan.category = "WorkspaceKit";
+    }
+  },
   async setup() {
     installPerformanceDebugApi();
     globalThis.__workspace2ProbeNodePresentation = probeNodePresentation;
@@ -9430,6 +9415,7 @@ app.registerExtension({
 
     await runWorkspaceStartupStage("locale", async () => {
       await loadLocale();
+      workspace2CanvasGroups._groupPlanRuntime?.refresh();
       startLocaleWatcher();
     });
     await runWorkspaceStartupStage("panel-api", async () => {

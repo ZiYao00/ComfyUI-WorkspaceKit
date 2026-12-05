@@ -130,7 +130,7 @@ style — that round trip is the archive's purpose.
 ### Object state — L198–225
 `Workspace2CanvasGroups` opens here. Key fields: `groups` (id → group record),
 `groupEls` (id → DOM box), `selectedGroupIds` (**transient, never
-serialized**), `_nativeRepresentation`, `_suspendMembershipSync` (held during
+serialized**), `_legacyNativeOnly` (temporary migration guard), `_suspendMembershipSync` (held during
 multi-drag so the periodic bounds scan cannot evict members mid-gesture),
 `overlay`, `lastCanvasContextPoint`, `canvasMarquee`.
 
@@ -152,10 +152,14 @@ the canvas, restore on mouseup. Reusable for T-041.
 `syncOverlayPosition()` keeps the overlay aligned to the canvas rect.
 
 ### Pointer gestures & selection — L356–589
-`setupGroupPointerActions()` installs window-capture `pointerdown`/`keydown`
-listeners. Modifier semantics come from the pure module
-`canvas-groups/pointer-actions.js` (Ctrl=ignore, Alt=disable, Shift=multi-select,
-user-remappable) — do not hardcode modifiers here.
+`setupGroupPointerActions()` integrates the shared frame gesture controller.
+`canvas-groups/pointer-actions.js` owns V3 gesture-to-action preferences
+(default plain=bypass, Ctrl=mute, Alt=off; Shift reserved for multi-select).
+`canvas-groups/group-gesture-controller.js` distinguishes left-click, 4px
+drag and 300ms double-click without running a pending single action on a
+double-click. Header/border share pointer ownership; buttons, resize, right
+settings, middle pan and wheel keep separate purposes. Do not re-append frames
+during gestures. The Groups settings page edits these exact preferences.
 
 Coordinate conversion: `recordCanvasContextPoint()`,
 `getCanvasPointFromPointerEvent()` (client → canvas coords via
@@ -272,14 +276,24 @@ known installed LG extension names (unsafe legacy wrapper), and refuses
 empty targets and known busy state. Native boolean success is not a prompt ID;
 never retry an unconfirmed submission. See versioned native behavior and testing logs.
 
-### Execution plans (Groups V2 P3)
+### Execution plans (Groups V2 P3 / G4)
 
-The original group queue action remains a one-shot P1 submission. The native
-canvas menu and command `WorkspaceKit.CanvasGroups.ExecutionPlan` open the
-modeless `group-scheduler-panel.js` browser-session editor. A plan is a
-snapshot of enabled group IDs (including union steps), step repeats/delay,
-seed policy and whole-plan loops. Drafts and active job state are session-only;
-no workflow persistence change or auto-resume after refresh.
+The original group queue action remains a one-shot P1 submission. Search for
+`WK Group Execution Plan / 编组执行计划` in the native node picker. The G4
+frontend-only virtual node `WorkspaceKit/GroupExecutionPlan` owns configuration
+in `properties.wkGroupPlan`; the graph owns `extra.workspacekit.groupPlanScopeId`.
+`group-plan-config.js` validates plan shape and scope. A plan lists WK logical
+group IDs, union steps, repeats/delay, seed policy and whole-plan loops. Missing
+enabled targets block Start; disabled missing references may remain. Cross-scope
+node paste fails closed until explicit rebind; whole-workflow copies retain
+their group identities. `group-plan-node.js` provides the native DOM Widget and
+one browser-session runtime. The old canvas menu/command/modeless UI are removed.
+`group-scheduler-panel.js` now contains only the shared controller, retaining
+its historical module filename. Job IDs/progress/ownership never persist; no
+auto-resume after refresh. Removing the owner or switching graph stops further
+submissions; Stop targets only the exact owned prompt ID. Official ChangeTracker
+owns save and Undo/Redo. On 1.59.6 Nodes2, use a fresh nonserialized widget name
+per node instance to avoid reusing a stale DOM panel after history restoration.
 
 `group-scheduler.js` owns the sequence state machine. One owned submission
 at a time; only the exact job's terminal completed status advances it.
@@ -445,8 +459,15 @@ a bug in T-102), `createConversionArchive`, `getGroupRepresentation`,
 `verifyWorkspaceKitConversionResult`,
 **`convertCurrentWorkflowToNative()` (L3399)**,
 **`convertCurrentWorkflowToWorkspaceKit()` (L3538 — the T-040 target)**,
-`writeGroupDataToNodes`. Pure halves live in
-`canvas-groups/{conversion-archive,conversion-result,reverse-conversion-plan}.js`.
+`writeGroupDataToNodes`. G3 routes both directions through `_convertGroups` with
+an optional selected/all confirmation snapshot. Pure helpers live in
+`canvas-groups/{conversion-archive,conversion-result,reverse-conversion-plan,group-coexistence}.js`.
+Native groups and WK groups coexist; convert only the requested source scope.
+The archive retains detached historical records, reconciles live ID mappings,
+and consumes reverse mappings without clearing unrelated groups. Native IDs
+are allocated by native graph APIs; WK logical IDs survive round trips. Reject
+stale confirmations, active WK ownership and pinned native groups. Roll back
+partial graph mutations before committing history.
 
 ### Persistence and official history — search by symbol
 **Canonical owner:** the active workflow's `app.rootGraph.extra.xzgGroups`
@@ -476,7 +497,10 @@ These remaining prototype patches need version-aware regression coverage.
 `_xzgGroupData`, `_xzgGroup` and `properties._xzgGroup` are one-way
 migration sources only when no workflow group map exists. Clear all node
 markers on ungroup/delete; otherwise deleted groups can be resurrected.
-Native representation takes precedence over all WorkspaceKit backups.
+G3: `extra.workspacekit.groupRepresentation` is a derived legacy compatibility
+marker, not an exclusive switch. Only a legacy native-only file without either
+workflow group map suppresses stale node-level WK recovery. Explicit canonical
+WK data wins even when the old native marker is present.
 
 **F5 recovery:** `xzg_groups_backup` is an optional versioned recovery
 envelope, scoped to workflow path plus node-ID/type signature, not a second

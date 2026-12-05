@@ -17,6 +17,7 @@ export function validateNativeGroupConversionResult({
     workspaceKitGroupCount,
     persistedWorkspaceKitGroupCount,
     staleNodeMarkerCount,
+    expectedWorkspaceKitGroupCount = 0,
 }) {
     const currentNativeGroups = Array.isArray(nativeGroups) ? nativeGroups : [];
     const existingNativeGroups = Array.isArray(originalNativeGroups) ? originalNativeGroups : [];
@@ -25,9 +26,10 @@ export function validateNativeGroupConversionResult({
     const archiveCheck = validateWorkspaceKitGroupConversionArchive(archive);
 
     if (!archiveCheck.valid) return { valid: false, reason: `invalid archive: ${archiveCheck.reason}` };
-    if (representation !== "native") return { valid: false, reason: "representation was not set to native" };
-    if (Number(workspaceKitGroupCount || 0) !== 0) return { valid: false, reason: "WorkspaceKit groups remain in memory" };
-    if (Number(persistedWorkspaceKitGroupCount || 0) !== 0) return { valid: false, reason: "WorkspaceKit groups remain in workflow data" };
+    const expected = Number(expectedWorkspaceKitGroupCount);
+    if (representation !== (expected > 0 ? "workspacekit" : "native")) return { valid: false, reason: "representation does not match the actual collections" };
+    if (Number(workspaceKitGroupCount || 0) !== expected) return { valid: false, reason: "unexpected WorkspaceKit groups in memory" };
+    if (Number(persistedWorkspaceKitGroupCount || 0) !== expected) return { valid: false, reason: "unexpected WorkspaceKit groups in workflow data" };
     if (Number(staleNodeMarkerCount || 0) !== 0) return { valid: false, reason: "stale WorkspaceKit node markers remain" };
     if (sourceIds.length !== Object.keys(mapping).length || sourceIds.some(id => mapping[id] === undefined)) {
         return { valid: false, reason: "native group mapping does not cover every source group" };

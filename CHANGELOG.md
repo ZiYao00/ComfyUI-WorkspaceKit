@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-06
+
+Public beta / PC2 acceptance candidate. PC1 Core 0.46.0 / Frontend 1.59.6 passed the CPU and browser regression gates. Real GPU sampling and PC2 target-version acceptance remain pending.
 
 ### Removed
 
@@ -8,7 +10,9 @@
 
 ### Added
 
-- Added the unreleased Groups V2 browser-session execution plan, with ordered and union steps, repeats, delays, loops, native/scoped integer controls, exact job identity tracking and targeted stop. Validated with CPU arithmetic workflows on Core 0.46.0 / Frontend 1.59.6. Explicit seed strategies are limited to supported root integer controls; plans do not auto-resume after refresh.
+- Added the WK Group Execution Plan frontend-only node, with persistent ordered and union steps, repeats, delays, loops, native/scoped integer controls, exact job identity tracking and targeted stop. Search for WK Group Execution Plan / 编组执行计划. Plans save with the workflow, while runtime status remains browser-session only; no automatic resume. The standalone plan panel is retired. Explicit seed strategies are limited to supported root integer controls. Verified on Core 0.46.0 / Frontend 1.59.6 with actual CPU arithmetic and image outputs.
+- Unified WK group shortcuts and gestures: Ctrl+G creates a WK group, Ctrl+Shift+G creates a native group, click/Ctrl-click/Alt-click defaults to bypass/mute/off, double-click selects contents, and right-click opens settings. Shared execution-mode ownership preserves overlapping group member modes.
+- Native and WK groups can coexist and convert selected/all frames in either direction, preserving WK logical IDs, compatible archived styles, native geometry/color and official Undo/Redo. Unsafe active or pinned conversion is refused.
 
 - Integrated **Layout V2** into the main plugin with one pure Layout Engine, stable `workspacekit.layout.*` commands, visual-bound alignment, three-item distribution, non-negative fixed spacing, logical node-size matching, one-transaction apply/rollback, a WorkspaceKit-UI-Kit panel, and a compact eight-command topbar.
 - Added WorkspaceKit Group LayoutTargets so Groups can participate in alignment, distribution, and fixed spacing together with normal/collapsed Nodes; group-controlled nodes are de-duplicated and Group/member movement shares one rollbackable transaction plan.

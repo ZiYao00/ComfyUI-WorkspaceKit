@@ -49,7 +49,7 @@ try{
      await wk.createGroupFromSelection();
      const gid=Object.keys(wk.groups).find(id=>!previous.has(id));
      if(!gid)throw Error("group creation failed");
-     app.canvas.deselectAllNodes();wk.clearGroupSelection();wk.openExecutionPlan();
+     app.canvas.deselectAllNodes();wk.clearGroupSelection();
      const ids=wk._getGroupExecutionTargets([gid]).map(t=>String(t.executionId)).sort();
      return {gid,ids};
    },{prompt,title,targets});
@@ -58,9 +58,9 @@ try{
  assert.deepEqual(A.ids,["2"]);
  await page.evaluate(gid=>{
    const wk=window.Workspace2CanvasGroups;
-   window._switchRun=wk._executionPlanPanel.controller.start({steps:[{groupIds:[gid],repeat:2,delayMs:1800}]});
+   window._switchRun=wk._groupPlanRuntime.controller.start({steps:[{groupIds:[gid],repeat:2,delayMs:1800}]});
  },A.gid);
- await page.waitForFunction(()=>window.Workspace2CanvasGroups._executionPlanPanel.controller.state.status==="delay");
+ await page.waitForFunction(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.status==="delay");
  await page.evaluate(prompt=>window.app.loadApiJson(prompt,"WK P3 different workflow"),simple);
  const switched=await page.evaluate(()=>window._switchRun);
  assert.equal(switched.status,"failed",JSON.stringify(switched));
@@ -81,25 +81,26 @@ try{
  assert.deepEqual(B.ids,targets.slice().sort());
  await page.evaluate(gid=>{
    const wk=window.Workspace2CanvasGroups;
-   window._runningRun=wk._executionPlanPanel.controller.start({steps:[{groupIds:[gid],repeat:2,label:"owned running arithmetic"}]});
+   window._runningRun=wk._groupPlanRuntime.controller.start({steps:[{groupIds:[gid],repeat:2,label:"owned running arithmetic"}]});
  },B.gid);
- await page.waitForFunction(()=>window.Workspace2CanvasGroups._executionPlanPanel.controller.state.status==="running",null,{timeout:60000});
- owned=await page.evaluate(()=>window.Workspace2CanvasGroups._executionPlanPanel.controller.state.current.promptId);
+ await page.waitForFunction(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.status==="running",null,{timeout:60000});
+ owned=await page.evaluate(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.state.current.promptId);
  const before=(await req("/queue")).data;
  assert.ok(before.queue_running.some(x=>x[1]===owned),"owned job not running");
  const s=await req("/prompt",{client_id:"wk-p3-running-sentinel",prompt:simple,partial_execution_targets:["2"]});
  assert.equal(s.status,200);sentinel=s.data.prompt_id;
- await page.getByTestId("wk-plan-stop").click();
+ // Controller-level cancellation regression; actual node Stop is exercised in the node UI regression.
+  await page.evaluate(()=>window.Workspace2CanvasGroups._groupPlanRuntime.controller.stop());
  const stopped=await page.evaluate(()=>window._runningRun);
  assert.equal(stopped.status,"stopped");assert.equal(stopped.done,0);
  assert.equal(stopped.cancelResult.id,owned);assert.equal(stopped.cancelResult.accepted,true,JSON.stringify(stopped.cancelResult));
  const j=await terminal(owned),other=await terminal(sentinel);
  assert.equal(j.status,"cancelled",JSON.stringify({status:j.status,execution_status:j.execution_status}));
  assert.equal(other.status,"completed");assert.deepEqual(other.outputs["2"].text,["23"]);
- report.cases.push({name:"real Stop button cancels running owned job only",status:"PASS",owned,ownedState:j.status,sentinel,sentinelOutput:23});
+ report.cases.push({name:"controller Stop cancels running owned job only",status:"PASS",owned,ownedState:j.status,sentinel,sentinelOutput:23});
  assert.deepEqual(report.pageErrors,[]);report.status="PASS";
 }catch(e){report.status="FAIL";report.error=e.stack;console.error(e.stack);process.exitCode=1;}
 finally{
  if(owned){try{const j=await req("/api/jobs/"+owned);if(j.data.status==="pending"||j.data.status==="in_progress")await req("/api/jobs/"+owned+"/cancel",{});}catch{}}
- await browser.close();await writeFile(join(lab,"p3-scheduler-boundaries.json"),JSON.stringify(report,null,2),"utf8");console.log(JSON.stringify(report));
+ await browser.close();await writeFile(join(lab,"g4-p3-scheduler-boundaries.json"),JSON.stringify(report,null,2),"utf8");console.log(JSON.stringify(report));
 }

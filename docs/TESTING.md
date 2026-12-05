@@ -1,5 +1,90 @@
 # WorkspaceKit Testing Log
 
+## 2026-12-06 — G5 combined regression, CPU acceptance and release-candidate gate
+
+Target PC1 YAOx99: Core 0.46.0, Frontend 1.59.6, WK 0.2.6. Both isolated test BATs were opened directly via desktop ShellExecute of the existing files in `ComfyUI_test/_wk_validation/groups-v2-p0-20261205` (not cmd.exe /k, no separate log viewer). Empty queues and exact test-only process identity checked before stopping old instances. Rechecked isolated workflow roots, CPU system_stats and actual desktop session. No main service restart, dependency installation, commit, push or version bump.
+
+- `wk-group-scheduler-stress.mjs`: PASS 2/2, 100 actual ordered jobs with unique IDs, 101..200 seeds and verified outputs (6197ms incl checks); targeted pending cancellation removed only owned ID; blocker and sentinel completed (155).
+- `wk-group-scheduler-boundaries.mjs`: PASS 2/2, switch during delay stops at one job, running owned ID cancelled; independent sentinel completed 23. These large boundary tests exercise shared controller; G4 actual node Stop during delay, node deletion and workflow switch also passed.
+- `wk-group-performance.mjs g5-final`: PASS 6 cases, identical 2s idle/hover instrumentation at 100/500/1000 nodes. Idle updatePositions 13.1/39.3/67.3ms, previous P2 preoptimization baseline 149.2/566.4/1201.8ms; 91.2%/93.1%/94.4% less inclusive time. Hover 26.3/89.2/116.0ms, zero idle full membership/style work, 1000-node idle P95 16.8ms. Not total CPU or a motion baseline.
+- `wk-group-performance-motion.mjs`: PASS 3/3 at 100/500/1000 nodes, actual 24-step drag; exact members/positions of all nodes checked. Moved 10/17/17 nodes once; frame P95 33.4/50/50ms in motion, inclusive updatePositions 15.4/23.4/35.1ms. Legacy/headless current measurement, not paired old motion baseline.
+- `wk-group-coexistence-v3.mjs legacy|nodes2` 9/9 each and `wk-group-conversion-boundaries-v3.mjs legacy|nodes2` 8/8 each: total 34/34; explicit renderer setting restored after tests. Waited for real geometry settlement and hovered before hit-tested pointer selection (fixture timing, not a production behavior workaround).
+- `wk-group-gestures-v2.mjs`: PASS 16/16; `wk-group-performance-interaction.mjs`: PASS 18/18 across both renderers. `l1-layout-presentation.mjs`: PASS real page layout.
+- `wk-group-plan-image-output.mjs`: PASS 2/2 actual native EmptyImage -> SaveImage partial executions via node controls; distinct outputs and PNG IHDR 96x64 / 80x48; isolated output WK_G5_1796487651846. This is CPU image evidence, not sampling or GPU evidence.
+- `wk-group-plan-visual.mjs`: PASS 4/4, both renderers and native light/dark palettes, 1920x1080 at scale 1, long group titles, button bounds and enabled Start; screenshot evidence in lab g5-plan-*.png. Visually inspected Nodes2 light and previous real G4 dark screenshot. Existing custom pale group colors may have weak contrast on light canvases; preserved saved styles.
+- Actual GPU gate BLOCKED on this PC: WMI lists Quadro P600 2GB driver 32.0.15.7700; nvidia-smi NVML initialization failed; shared Torch 2.10.0+cu130 reports cudaErrorNotSupported, cuda_available=False and zero devices. Do not alter shared Python/driver or switch computers; real diffusion/sampler GPU run remains pending on compatible hardware.
+- Actual Registry publishing not attempted. comfy CLI unavailable; local source candidate archive validation is separate from official Registry packaging. `python -X utf8 scripts/verify-release-candidate.py`: PASS, 507 files, 13,256,244 bytes, zip CRC and all member SHA-256 verified; offline tests run from freshly extracted copy (167 JS syntax modules, 125 JS contracts, 12 Python contracts, release-version 0.2.6). Archive: `artifacts/wk-g5-candidate-20261206-002320-024243/ComfyUI-WorkspaceKit-0.2.6-G5-unpublished-source.zip`; SHA-256 `3acbe7f5029f7819d3e4404e437d6ece4d0cf24bf0ddc016239e69bc10ccec77`. Manifest and offline-tests.log in same directory. Post-validation reporting notes remain in worktree; the ZIP is the verified candidate snapshot, not a published release.
+
+## 2026-12-05 — G4 persistent virtual execution plan node
+
+Target: PC1 YAOx99, Core 0.46.0 / frontend 1.59.6 / WK 0.2.6. Isolated CPU 8190 and compatibility 8191. User-authorized test-only restart: queues empty; Ctrl+C did not terminate the old pseudo-console processes, so only verified test instances and the read-only viewer were closed. Both actual test CMD launches were requested via desktop ShellExecute; real Windows Terminal handle/title and both service APIs verified. No formal service restart, dependency installation, Git commit/push or version change.
+
+- `probe-group-plan-node.mjs`: real virtual node creation and prompt exclusion in Legacy and Nodes2. `probe-group-plan-native-search.mjs`: actual English search/Enter creates node, bilingual definition added.
+- `wk-group-plan-node.mjs`: PASS 5/5. Actual native search and placement, eight ordered CPU jobs (62,64,69,62/393,66,68,73,62/393), exact IDs and delay, no virtual backend node, independent same-graph copy, single-owner exclusion, delete while delayed stops after one job, cross-scope same-ID paste refused, explicit rebind confirmation/cancel.
+- `wk-group-plan-persistence.mjs`: PASS 4/4. Actual Nodes2 controls, official Save, disk configuration only, F5/Open exact scope/config/widgets and no POST /prompt, official Undo/Redo followed by actual Start, workflow switch during delay stops after one job. Fixtures must settle Vue DOM bounds after programmatic position updates. Reproduced and fixed stale visible DOM Widget after native history recreation by unique nonserialized widget name; root load, not clipboard Node.configure, owns group restore flag.
+- Old plan command/menu/modeless UI retired after replacement acceptance; controller remains shared. `wk-group-scheduler.mjs` adapted to node and re-run: PASS 5/5, including eight actual jobs, scoped random, identical-target foreign identity, actual Stop during delay, backend divide-by-zero stops remainder. `wk-group-scheduler-compat.mjs` PASS 2/2 (rgthree execution and legacy LG conflict refusal). Adapted large stress/boundaries regressions retained for G5 re-run; prior P3 results unchanged.
+- `wk-group-official-save-refresh.mjs` PASS after G4, including rename/history, native conversion/history, ungroup/delete/history, canonical empty map.
+- `npm.cmd test` PASS 125 JS contracts, 12 Python contracts, version 0.2.6. New plan-config tests include disabled missing groups, invalid schema/values, scope binding and exact total.
+- Evidence: g4-node-execution-results.json, g4-plan-persistence-results.json, g4-p3-scheduler-regression.json, g4-plan-node.png in existing isolated lab. G4 uses root WK groups only, no automatic run/resume. Explicit seed behavior remains limited to supported root integer mappings. G5 full compatibility/render/performance/GPU matrix pending.
+
+## 2026-12-05 — G3 mixed group coexistence and scoped conversion
+
+Target: PC1 YAOx99, isolated CPU 8190, ComfyUI 0.46.0 / frontend 1.59.6, WK 0.2.6. Existing G0–G2 changes retained.
+
+- `node scripts/e2e/wk-group-coexistence-v3.mjs`: PASS 9/9. Same-title native/WK groups coexist; selected single and multiple conversions both ways; unrelated objects/styles retained; official Undo/Redo; stale selection or native state rejects confirmation; all-native -> new WK; explicit canonical map wins over stale legacy native marker; official Save -> disk -> F5 -> reopen; reverse all merges existing WK groups and empty native groups. Fixtures in __WK_TEST__: wk-g3-coexistence-1796484288856.json and wk-g3-coexistence-mixed-1796484298982.json.
+- `node scripts/e2e/wk-group-conversion-boundaries-v3.mjs`: PASS 8/8. Shared-node marker preservation; active WK conversion rejected; pinned native conversion rejected; injected second native add/remove failures roll back both directions; compatible old execution ownership archive restores exact baseline; deleted native mapping pruned and same-name replacement gets fresh logical ID; old native-only file without canonical map suppresses stale WK markers.
+- Reports: g3-coexistence-results.json, g3-boundaries-results.json under the isolated test lab. No page errors. G3 uses the current test renderer; a dedicated second-renderer matrix remains for G5.
+- `node scripts/e2e/wk-group-official-save-refresh.mjs`: PASS historical Save/F5, rename, native conversion/history, ungroup/delete/history, explicit empty canonical map.
+- `node scripts/e2e/wk-group-native-queue.mjs`: PASS eight real CPU arithmetic paths, empty target protection, selection preservation.
+- `npm.cmd test`: PASS 124 JS contracts, 12 Python contracts, version 0.2.6. `git diff --check`: exit 0.
+- Active WK execution ownership must be released before forward conversion; pinned native groups must be unpinned. Incompatible/ambiguous legacy execution snapshots refuse conversion. Native ID allocation stays native; restored WK logical identity is stable.
+- 8190 original service CMD is attached to a 0x0 PseudoConsoleWindow. Desktop Explorer launched a separate read-only log viewer (Windows Terminal with a real window handle). Closing that viewer does not stop the server. No service restarted, no new dependencies, no Git commit/push/version bump.
+
+## 2026-12-05 - WK Groups G0–G2: unified native shortcuts, gestures and settings
+
+- Target: PC1 YAOx99, Core 0.46.0, Frontend 1.59.6, WK 0.2.6, isolated
+  CPU 8190, baseline main `2c3839b`. No formal service restart, dependency,
+  version, Git commit or push.
+- `scripts/e2e/probe-group-interaction-v2.mjs`: PASS on actual browser.
+  WK absent Ctrl+G creates native group only; WK present Ctrl+G creates WK
+  only. Native GroupSelectedNodes command and native group ID round-trip
+  verified. Frontend-only LiteGraph virtual node configuration survives native
+  serialize/reload and graphToPrompt excludes it from backend output. This is
+  capability evidence only, not G4 implementation.
+- `scripts/e2e/wk-group-gestures-v2.mjs`: PASS 16 cases across Legacy and
+  Nodes 2.0, no page errors. Real Ctrl+G / Ctrl+Shift+G, repeat suppression,
+  bypass/mute/disabled, double-click selects contents without delayed toggle,
+  Shift selection and drag, right-click settings deep link with uncommitted
+  style rollback, actual configurable gesture changes and group reset.
+  Overlapping group defect reproduced before fix: releasing A made shared
+  node mode 0 while C mute was active, releasing C left mode 4. After shared
+  baseline ownership: release A leaves mode 2, release C restores mode 0.
+  Unit contracts cover reverse order, membership reconciliation and ambiguous
+  historical snapshots; conflicting old baselines refuse a new mutation.
+- Settings direct entry before opening sidebar originally lacked the WK style
+  sheet (canvas blocked reset button). Initialize styles in settings opener.
+  Real-page `scripts/e2e/settings-input-bindings.mjs`: PASS, eight keybindings,
+  three gesture choices, unrelated shortcut conflict confirmation/cancel.
+  V3 gesture migration preserves original raw value in .legacy, compatible
+  custom mappings, and warns on reserved/incompatible ones.
+- `scripts/e2e/wk-group-performance-interaction.mjs`: PASS 18/18 in both
+  renderers, no page errors. At real wheel zoom 0.75 -> 0.825, rename button
+  and both upper resize handle centers resolve to their own hit targets;
+  actual center rename click works. Reserve 18 screen-pixel corner clearance
+  rather than choosing an unobstructed off-center test point. Drag/resize,
+  wheel/pan, dirty membership, native deletion, animation and native serialize
+  reload pass.
+- P1 real native queue `scripts/e2e/wk-group-native-queue.mjs`: PASS eight
+  arithmetic target cases + empty target protection after G1 mode changes.
+  Selection setup uses Shift click explicitly, not the new bypass gesture.
+- `npm test`: PASS 124 JS contracts, 12 Python contracts, release-version
+  check 0.2.6. Updated source-shape contracts for intentional shared listeners,
+  direct gesture rows and page deep links; retained behavior assertions.
+- Evidence files in existing isolated lab: `g0-capabilities.json`,
+  `g1-g2-gesture-results.json`, `p2-interaction-results.json`.
+  G3 coexistence/conversion, G4 plan node, G5 comprehensive regression are
+  pending; no claim of formal deployment or new large-graph timing measurement.
+
 ## 2026-12-05 - WK Groups V2 P3: native tracked execution scheduler
 
 - Runtime: PC1 YAOx99, Core 0.46.0, Frontend 1.59.6, WK 0.2.6;

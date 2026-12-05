@@ -147,19 +147,15 @@ async function runRenderer(nodes2){
   // Renaming replaces a live title span. The cached references must be rebuilt.
   const rename=frame(A).locator(".xzg-group-rename-btn");
   const rh=await header(A).boundingBox();await page.mouse.move(rh.x+65,rh.y+rh.height/2);
-  // Corner resize handles can overlap the rename button's left pixels at
-  // small zoom. Use a real, unobstructed hit point, never force a click.
+  // Verify the actual center of each hit target, not a hand-picked point.
   await rename.waitFor({state:"visible",timeout:10000});
-  const hit=await rename.evaluate(el=>{
-    const box=el.getBoundingClientRect();
-    for(const xf of [.85,.75,.6,.5,.4,.25])for(const yf of [.5,.75,.9,.25]){
-      const x=box.x+box.width*xf,y=box.y+box.height*yf;
-      if(el.contains(document.elementFromPoint(x,y)))return {x,y};
-    }
-    return null;
-  });
-  assert.ok(hit,"rename button has no genuine pointer hit area");
-  await page.mouse.click(hit.x,hit.y);
+  for(const target of [rename,frame(A).locator('[data-resize-corner="nw"]'),frame(A).locator('[data-resize-corner="ne"]')]){
+    assert.ok(await target.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+    }),"header action or resize handle has an obstructed center");
+  }
+  await rename.click();
   const input=frame(A).locator(".xzg-group-title-input");
   await input.fill("P2 renamed");await input.press("Enter");
   await page.waitForFunction(gid=>window.Workspace2CanvasGroups.groups[gid].title==="P2 renamed"&&document.querySelector('[data-group-id="'+gid+'"] .xzg-group-title-text')?.textContent==="P2 renamed",A,{timeout:10000});

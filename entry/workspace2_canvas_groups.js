@@ -1,17 +1,19 @@
 /**
  * Workspace2 Canvas Groups - adapted from ComfyUI-xiaozhuguang DOM overlay groups
- * 选中节点 → Ctrl+Q → 创建固定大小编组框
+ * 选中节点 → Ctrl+G → 创建 WK 编组
  */
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { createGroupExecutionPlanPanel } from "./canvas-groups/group-scheduler-panel.js?v=20261205_p3";
+import { registerGroupPlanNode } from "./canvas-groups/group-plan-node.js?v=20261205_g4";
 import { t } from "./core/i18n.js";
 import { resolveGroupExecutionTargets, resolveGroupQueueSelection, submitGroupExecutionTargets } from "./canvas-groups/group-execution.js?v=20261205_groups_p2_r1";
 import { GroupMembershipIndex, reconcileMemberIds } from "./canvas-groups/group-membership-index.js?v=20261205_p2";
 import { groupPaintKey, samePaintKey, isAnimatedGroup } from "./canvas-groups/group-paint-state.js?v=20261205_p2";
 import { ensureWorkspaceKitDialogStyles } from "./core/dialog_styles.js";
-import { GROUP_POINTER_ACTION, readGroupPointerBindings, resolveGroupPointerAction } from "./canvas-groups/pointer-actions.js?v=20260830_unified_input_bindings_r1";
+import { GROUP_POINTER_ACTION, readGroupPointerBindings, resolveGroupPointerAction, pointerModifierFromEvent } from "./canvas-groups/pointer-actions.js?v=20261205_g1";
+import { createGroupGestureController } from "./canvas-groups/group-gesture-controller.js?v=20261205_g1";
+import { groupExecutionMode, planGroupModeTransition } from "./canvas-groups/group-mode-ownership.js?v=20261205_g1";
 import { buildMultiGroupDragPlan, hasNodePosition } from "./canvas-groups/multi-drag-plan.js?v=20260804_joint_drag_r1";
 import { buildGroupContentsSelectionPlan } from "./canvas-groups/contents-selection-plan.js?v=20260804_group_header_select_contents_r1";
 import { GROUP_HIT_REGION_SELECTOR, shouldPassThroughGroupHitRegions } from "./canvas-groups/hit-region-passthrough.js?v=20260805_group_node_hit_priority_r1";
@@ -60,8 +62,9 @@ import {
     createWorkspaceKitGroupConversionArchive,
     validateWorkspaceKitGroupConversionArchive,
 } from "./canvas-groups/conversion-archive.js?v=20260727_group_conversion_archive_r1";
-import { validateNativeGroupConversionResult, countStaleWorkspaceKitNodeMarkers } from "./canvas-groups/conversion-result.js?v=20260727_group_conversion_result_c3";
+import { validateNativeGroupConversionResult } from "./canvas-groups/conversion-result.js?v=20260727_group_conversion_result_c3";
 import { createNativeToWorkspaceKitConversionPlan } from "./canvas-groups/reverse-conversion-plan.js?v=20260819_t040_native_defaults";
+import { legacyRepresentation, legacyNativeOnly, selectConversionIds, reconcileConversionArchive, mergeForwardArchive, consumeReverseMappings } from "./canvas-groups/group-coexistence.js?v=20261205_g3";
 import { resolveNodeVisualBounds } from "./core/node-visual-bounds.js?v=20260830_shared_visual_bounds_r1";
 import {
     isNodes2Enabled,
@@ -345,7 +348,7 @@ const Workspace2CanvasGroups = {
     version: "20260727-group-background-underlay-r1",
     groups: {},       // groupId → {id, title, nodeIds, bypassed, bounds, fontSize}
     groupEls: {},
-    _nativeRepresentation: false,
+    _legacyNativeOnly: false,
     selectedGroupIds: new Set(), // transient canvas-only selection; never serialized
     lastCanvasContextPoint: null,
     canvasMarquee: null,
@@ -574,48 +577,32 @@ const Workspace2CanvasGroups = {
 
     /* ── 可配置编组鼠标手势 ── */
     setupGroupPointerActions() {
-        const groupGestureTarget = e => {
-            const groupEl = e.target?.closest?.('.xzg-group-box');
-            const gid = groupEl?.dataset?.groupId;
-            if (!gid || !this.groups[gid]) return null;
-            // Header controls and resize handles retain their own single-group
-            // behaviour; configurable gestures belong only to a group surface.
-            if (e.target?.closest?.('button, input, select, textarea, .xzg-resize-handle')) return null;
-            return gid;
-        };
-        const runGroupGesture = e => {
-            const action = resolveGroupPointerAction(e, readGroupPointerBindings(localStorage));
-            if (!action) return false;
-            const gid = groupGestureTarget(e);
-            if (!gid) return false;
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation?.();
-            if (action === GROUP_POINTER_ACTION.SELECT) {
-                this.toggleGroupSelection(gid);
-            } else if (action === GROUP_POINTER_ACTION.BYPASS) {
-                this.toggleGroupExecutionMode(gid, 'bypass');
-            } else if (action === GROUP_POINTER_ACTION.MUTE) {
-                this.toggleGroupExecutionMode(gid, 'mute');
-            }
-            return true;
-        };
-        // Pointer capture runs before LiteGraph receives left/middle/right button
-        // input. This matters once a gesture is moved away from the legacy left
-        // button: the configured WorkspaceKit action must own that gesture rather
-        // than also starting canvas pan/drag behavior.
-        window.addEventListener('pointerdown', runGroupGesture, true);
-        window.addEventListener('contextmenu', e => {
-            // A right-button gesture already executes on pointerdown. Suppress the
-            // browser/LiteGraph context menu for the same configured gesture
-            // without executing the action a second time.
-            if (e.button !== 2) return;
-            const action = resolveGroupPointerAction(e, readGroupPointerBindings(localStorage));
-            if (!action || !groupGestureTarget(e)) return;
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation?.();
-        }, true);
+        this._frameGestures = createGroupGestureController({
+            valid: context => app?.graph === context.graph && this.groups[context.gid] === context.group && context.el.isConnected,
+            onDrag: (context, down, move) => {
+                this._syncMembershipIndex(true);
+                this.prepareFrameSelection(context.gid, down);
+                this.prepareGroupDrag(context.gid);
+                return this.startDrag(context.gid, down, move);
+            },
+            onClick: (context, down) => {
+                const action = resolveGroupPointerAction(down, readGroupPointerBindings(localStorage));
+                if (action === GROUP_POINTER_ACTION.SELECT) this.toggleGroupSelection(context.gid);
+                else if (action === GROUP_POINTER_ACTION.BYPASS || action === GROUP_POINTER_ACTION.MUTE) {
+                    this._syncMembershipIndex(true);
+                    this.toggleGroupExecutionMode(context.gid, action === GROUP_POINTER_ACTION.BYPASS ? 'bypass' : 'mute');
+                } else if (pointerModifierFromEvent(down) === 'none') this.prepareFrameSelection(context.gid, down);
+            },
+            onDoubleClick: context => {
+                this._syncMembershipIndex(true);
+                this.selectGroupContents(context.gid);
+            },
+        });
+        window.addEventListener('pointermove', e => this._frameGestures.move(e), true);
+        window.addEventListener('pointerup', e => this._frameGestures.up(e), true);
+        window.addEventListener('pointercancel', () => this._frameGestures.cancel(), true);
+        window.addEventListener('blur', () => this._frameGestures.cancel());
+        window.addEventListener('keydown', e => { if (e.key === 'Escape') this._frameGestures.cancel(); }, true);
 
         // Use window capture rather than document capture.  A third-party
         // extension can stop propagation on document before WorkspaceKit sees
@@ -848,6 +835,17 @@ const Workspace2CanvasGroups = {
         return true;
     },
 
+    prepareFrameSelection(gid, e) {
+        const plan = resolveHeaderClickSelection({
+            hasModifier: hasSelectionModifier(e),
+            isAlreadySelected: this.selectedGroupIds.has(gid),
+        });
+        if (plan === HEADER_CLICK_SELECTION.RESET) {
+            app?.canvas?.deselectAllNodes?.();
+            this.selectOnlyGroup(gid);
+        }
+    },
+
     prepareGroupDrag(gid) {
         if (!this.selectedGroupIds.has(gid)) this.selectOnlyGroup(gid);
         this.activeGroupId = gid;
@@ -1055,8 +1053,11 @@ const Workspace2CanvasGroups = {
                 const padV = 2 * scale;
                 header.style.top = '0px';
                 header.style.height = headerHeight + 'px';
-                header.style.paddingLeft = (6 * scale) + 'px';
-                header.style.paddingRight = (6 * scale) + 'px';
+                // Keep the fixed-size corner resize targets outside the header's
+                // scaled button hit regions, including at small canvas zoom.
+                const cornerClearance = Math.max(6 * scale, 18);
+                header.style.paddingLeft = cornerClearance + 'px';
+                header.style.paddingRight = cornerClearance + 'px';
                 header.style.paddingTop = padV + 'px';
                 header.style.paddingBottom = padV + 'px';
                 header.style.background = showTitle ? groupHeaderBackground(g, modeVisuals) : 'transparent';
@@ -1559,7 +1560,7 @@ const Workspace2CanvasGroups = {
         if (!this._membershipIndex.shouldObserve(graph, now, force)) return;
         const { records, dirty } = this._membershipIndex.observe(graph, this.groups, n => this.nodeVisualBounds(n), now);
         if (!dirty.length) return;
-        const batch = { records, changed: false };
+        const batch = { records, changed: false, modeGroups: new Set() };
         this._membershipBatch = batch;
         try {
             for (const group of dirty) {
@@ -1570,6 +1571,7 @@ const Workspace2CanvasGroups = {
         } finally {
             this._membershipBatch = null;
         }
+        if (batch.modeGroups.size) this._applyGroupModePlan({}, [...batch.modeGroups], {quiet:true});
         if (batch.changed) this.syncGroupsToExtra();
     },
 
@@ -1593,8 +1595,14 @@ const Workspace2CanvasGroups = {
         const result = reconcileMemberIds(group.nodeIds, inBounds);
         if (result.changed) {
             group.nodeIds = result.ids;
-            if (this._membershipBatch) this._membershipBatch.changed = true;
-            else this.syncGroupsToExtra();
+            const hasMode=Boolean(groupExecutionMode(group));
+            if (this._membershipBatch) {
+                this._membershipBatch.changed = true;
+                if(hasMode)this._membershipBatch.modeGroups.add(group.id);
+            } else {
+                if(hasMode)this._applyGroupModePlan({},[group.id],{quiet:true});
+                this.syncGroupsToExtra();
+            }
         }
     },
 
@@ -1949,113 +1957,51 @@ const Workspace2CanvasGroups = {
             el.style.zIndex = String(self._frontZ);
         };
 
-        // 边框点击：提升层级并启动拖动（便于选中重叠在下层的编组框）
-        ['xzg-border-left', 'xzg-border-right', 'xzg-border-bottom'].forEach(cls => {
-            const borderEl = el.querySelector('.' + cls);
-            if (!borderEl) return;
-            borderEl.addEventListener('mousedown', e => {
-                // 鼠标中键 → 透传到画布以支持画布平移
-                if (e.button === 1) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const el2 = e.currentTarget;
-                    el2.style.pointerEvents = 'none';
-                    self._dispatchMiddleDown(e.clientX, e.clientY);
-                    const restore = () => {
-                        el2.style.pointerEvents = 'auto';
-                        // T-041 owns this strip's pointer-events; re-assert the
-                        // current state on the next frame rather than assuming
-                        // 'auto' is still correct.
-                        self._hitRegionsPassThrough = null;
-                        document.removeEventListener('mouseup', restore);
-                    };
-                    document.addEventListener('mouseup', restore);
-                    return;
-                }
-                if (e.button !== 0) return;
-                e.preventDefault(); e.stopPropagation();
-                bringToFront();
-                self.prepareGroupDrag(group.id);
-                self.startDrag(group.id, e);
-            });
-            // 边框区域拦截了滚轮事件，需转发到画布以支持缩放
-            borderEl.addEventListener('wheel', e => {
-                e.preventDefault();
-                const cv = app?.canvas;
-                if (!cv?.ds) return;
-                const d = e.deltaY > 0 ? -1 : 1;
-                const ns = cv.ds.scale * (1 + d * 0.1);
-                if (ns < 0.1 || ns > 10) return;
-                const rc = cv.canvas.getBoundingClientRect();
-                cv.ds.changeScale(ns, [e.clientX - rc.left, e.clientY - rc.top]);
-                cv.setDirty(true, true);
-            }, { passive: false });
-        });
-
-        // 标题栏操作：左键按住拖动，右键打开设置。单击不再切换绕过，避免误触发。
+        // Header and border strips share one left gesture owner. Controls and
+        // nodes keep their own native hit targets; middle/right stay reserved.
         const headerEl = el.querySelector('.xzg-group-header');
-        headerEl.addEventListener('mousedown', e => {
-            // 鼠标中键 → 透传到画布以支持画布平移
-            if (e.button === 1) {
-                e.preventDefault();
-                e.stopPropagation();
-                const el2 = e.currentTarget;
-                el2.style.pointerEvents = 'none';
-                self._dispatchMiddleDown(e.clientX, e.clientY);
-                const restore = () => {
-                    el2.style.pointerEvents = 'auto';
-                    document.removeEventListener('mouseup', restore);
-                };
-                document.addEventListener('mouseup', restore);
-                return;
-            }
-            if (e.target.tagName === 'BUTTON') return;
-            if (e.button !== 0) return;
-            e.preventDefault();
-            e.stopPropagation();
-            bringToFront();
-            // T-036: a plain click on a frame that is not already selected
-            // replaces the whole selection — including ComfyUI's native node
-            // selection.  Without this the header inherited whatever nodes the
-            // user had clicked earlier elsewhere on the canvas, and `startDrag`
-            // took its multi-drag branch and carried them along.
-            const plan = resolveHeaderClickSelection({
-                hasModifier: hasSelectionModifier(e),
-                isAlreadySelected: self.selectedGroupIds.has(group.id),
+        const surfaces = [headerEl, ...['xzg-border-left','xzg-border-right','xzg-border-bottom'].map(cls => el.querySelector('.'+cls))].filter(Boolean);
+        const isControl = e => Boolean(e.target?.closest?.('button,input,select,textarea,.xzg-resize-handle,[contenteditable="true"]'));
+        for (const surface of surfaces) {
+            surface.addEventListener('pointerdown', e => {
+                if (e.button !== 0 || isControl(e) || !self._frameGestures) return;
+                if (!self._frameGestures.down({gid:group.id,group:self.groups[group.id],graph:app?.graph,el},e,pointerModifierFromEvent(e))) return;
+                e.preventDefault();e.stopPropagation();bringToFront();
             });
-            if (plan === HEADER_CLICK_SELECTION.RESET) {
-                app?.canvas?.deselectAllNodes?.();
-                self.selectOnlyGroup(group.id);
-            }
-            self.prepareGroupDrag(group.id);
-            self.startDrag(group.id, e);
-        });
-
-        headerEl.addEventListener('dblclick', e => {
-            if (e.target.closest('button')) return;
-            e.preventDefault();
-            e.stopPropagation();
-            self.selectGroupContents(group.id);
-        });
-
-        // 右键标题栏任意位置 → 设置（排除删除按钮）
-        headerEl.addEventListener('contextmenu', e => {
-            if (e.target.closest('button')) return;
-            e.preventDefault(); e.stopPropagation();
-            self.openSettings(self.groups[group.id] || group);
-        });
-        // 滚轮缩放
-        headerEl.addEventListener('wheel', e => {
-            e.preventDefault(); e.stopPropagation();
-            const cv = app?.canvas;
-            if (!cv?.ds) return;
-            const d = e.deltaY > 0 ? -1 : 1;
-            const ns = cv.ds.scale * (1 + d * 0.1);
-            if (ns < 0.1 || ns > 10) return;
-            const rc = cv.canvas.getBoundingClientRect();
-            cv.ds.changeScale(ns, [e.clientX - rc.left, e.clientY - rc.top]);
-            cv.setDirty(true, true);
-        });
+            surface.addEventListener('mousedown', e => {
+                if (e.button !== 1 || isControl(e)) return;
+                self._frameGestures?.cancel();
+                e.preventDefault();e.stopPropagation();
+                const previous=surface.style.pointerEvents;
+                surface.style.pointerEvents='none';
+                const restore=createOnceGuard(()=>{
+                    surface.style.pointerEvents=previous;
+                    self._hitRegionsPassThrough = null;
+                    DRAG_TEARDOWN_EVENT_NAMES.forEach(name=>document.removeEventListener(name,restore,true));
+                    window.removeEventListener('blur',restore);
+                });
+                DRAG_TEARDOWN_EVENT_NAMES.forEach(name=>document.addEventListener(name,restore,true));
+                window.addEventListener('blur',restore);
+                self._dispatchMiddleDown(e.clientX,e.clientY);
+            });
+            surface.addEventListener('contextmenu', e => {
+                if(isControl(e))return;
+                e.preventDefault();e.stopPropagation();
+                self._frameGestures?.cancel();
+                self.openSettings(self.groups[group.id] || group);
+            });
+            surface.addEventListener('wheel', e => {
+                e.preventDefault();e.stopPropagation();
+                self._frameGestures?.cancel();
+                const cv=app?.canvas;
+                if(!cv?.ds)return;
+                const ns = cv.ds.scale * (1 + (e.deltaY > 0 ? -1 : 1) * 0.1);
+                if(ns<.1||ns>10)return;
+                const rc=cv.canvas.getBoundingClientRect();
+                cv.ds.changeScale(ns,[e.clientX-rc.left,e.clientY-rc.top]);
+                cv.setDirty(true,true);
+            },{passive:false});
+        }
 
         // 调整大小手柄
         el.querySelectorAll('.xzg-resize-handle').forEach((resizeHandle) => resizeHandle.addEventListener('mousedown', e => {
@@ -2200,6 +2146,7 @@ const Workspace2CanvasGroups = {
         modal.innerHTML = `
             <div class="xzg-modal-drag-handle" style="display:flex;align-items:center;justify-content:space-between;padding:10px 0 8px 0;margin-bottom:12px;cursor:move;user-select:none;">
                 <span class="workspacekit-dialog-header" style="color:#fff;font-size:16px;font-weight:600;">${t('groups.settingsTitle')}</span>
+                <button type="button" class="xzg-open-shortcut-settings" title="${t('groups.openShortcutSettings')}" style="font-size:12px;padding:4px 8px;cursor:pointer;">${t('groups.openShortcutSettings')}</button>
                 <input class="xzg-set-shortcut" value="g" type="hidden">
             </div>
             <div style="margin-bottom:12px;">
@@ -2948,8 +2895,14 @@ const Workspace2CanvasGroups = {
             cleanupModal();
         };
         closeOutFn = e => { if (!modal.contains(e.target)) cancelModal(); };
-        setTimeout(() => document.addEventListener('mousedown', closeOutFn), 50);
+        setTimeout(() => { if(!modalClosed)document.addEventListener('mousedown', closeOutFn); }, 50);
 
+        modal.querySelector('.xzg-open-shortcut-settings').addEventListener('click', () => {
+            // Use the same cancellation/rollback path as Cancel. Opening the
+            // global shortcut settings cannot commit an unconfirmed style edit.
+            cancelModal();
+            this.openShortcutSettings?.();
+        });
         modal.querySelector('.xzg-set-cancel').addEventListener('click', () => {
             cancelModal();
         });
@@ -3105,7 +3058,7 @@ const Workspace2CanvasGroups = {
     },
 
     /* ── 拖动框体（节点跟随，自动收纳框内节点） ── */
-    startDrag(gid, downEv) {
+    startDrag(gid, downEv, initialMove = null) {
         const selectedGroupIds = [...this.selectedGroupIds].filter(id => this.groups[id]?.bounds);
         const canvas = app?.canvas;
         const graph = app?.graph;
@@ -3114,8 +3067,7 @@ const Workspace2CanvasGroups = {
             .filter(Boolean)
             .map((node) => node.id);
         if (selectedGroupIds.includes(gid) && (selectedGroupIds.length > 1 || selectedNodeIds.length)) {
-            this.startMultiGroupDrag(selectedGroupIds, downEv, selectedNodeIds);
-            return;
+            return this.startMultiGroupDrag(selectedGroupIds, downEv, selectedNodeIds, initialMove);
         }
         const group = this.groups[gid];
         if (!group?.bounds) return;
@@ -3216,6 +3168,8 @@ const Workspace2CanvasGroups = {
         }
 
         const onMove = e => {
+            if (app?.graph !== graph || shouldAbortDragFromMove(e)) { onUp(); return; }
+            if (downEv.pointerId != null && e.pointerId != null && downEv.pointerId !== e.pointerId) return;
             const dx = (e.clientX - startX) / scale;
             const dy = (e.clientY - startY) / scale;
             group.bounds.x = startBX + dx;
@@ -3235,6 +3189,7 @@ const Workspace2CanvasGroups = {
             DRAG_MOVE_EVENT_NAMES.forEach((name) => document.removeEventListener(name, onMove, true));
             DRAG_TEARDOWN_EVENT_NAMES.forEach((name) => document.removeEventListener(name, onUp, true));
             self._suspendMembershipSync = false;
+            if (app?.graph !== graph) return;
             // A group dragged from empty space adopts nodes at its FINAL location
             // before the next gesture. Waiting for the 10-frame polling cadence
             // made a newly placed empty group feel detached/non-functional.
@@ -3248,10 +3203,12 @@ const Workspace2CanvasGroups = {
         // must listen to the pointer family just like native-node joint drag.
         DRAG_MOVE_EVENT_NAMES.forEach((name) => document.addEventListener(name, onMove, true));
         DRAG_TEARDOWN_EVENT_NAMES.forEach((name) => document.addEventListener(name, onUp, true));
+        if (initialMove) onMove(initialMove);
+        return { finish: onUp };
     },
 
     /* ── 多选拖动：选中编组和节点均按唯一 ID 仅移动一次 ── */
-    startMultiGroupDrag(selectedGroupIds, downEv, selectedNodeIds = []) {
+    startMultiGroupDrag(selectedGroupIds, downEv, selectedNodeIds = [], initialMove = null) {
         const canvas = app?.canvas;
         const graph = app?.graph;
         if (!canvas?.ds || !graph?._nodes) return;
@@ -3291,6 +3248,8 @@ const Workspace2CanvasGroups = {
         };
 
         const onMove = e => {
+            if (app?.graph !== graph || shouldAbortDragFromMove(e)) { onUp(); return; }
+            if (downEv.pointerId != null && e.pointerId != null && downEv.pointerId !== e.pointerId) return;
             const dx = (e.clientX - startX) / scale;
             const dy = (e.clientY - startY) / scale;
             groupStarts.forEach(({ group, x, y }) => {
@@ -3305,6 +3264,7 @@ const Workspace2CanvasGroups = {
             DRAG_MOVE_EVENT_NAMES.forEach((name) => document.removeEventListener(name, onMove, true));
             DRAG_TEARDOWN_EVENT_NAMES.forEach((name) => document.removeEventListener(name, onUp, true));
             self._suspendMembershipSync = false;
+            if (app?.graph !== graph) return;
             // Multi-drag is the path used when a new empty group is dragged while
             // any canvas node remains selected. Reconcile every moved group at
             // the final position so this path has the same commit semantics as
@@ -3317,6 +3277,8 @@ const Workspace2CanvasGroups = {
         });
         DRAG_MOVE_EVENT_NAMES.forEach((name) => document.addEventListener(name, onMove, true));
         DRAG_TEARDOWN_EVENT_NAMES.forEach((name) => document.addEventListener(name, onUp, true));
+        if (initialMove) onMove(initialMove);
+        return { finish: onUp };
     },
 
     // Native node drag companion: LiteGraph owns selected node positions.  WK
@@ -3575,46 +3537,50 @@ const Workspace2CanvasGroups = {
         });
     },
 
-    _restoreGroupExecutionMode(group, graph = app?.graph) {
-        const snapshot = group?.executionModeSnapshot;
-        if (!snapshot || typeof snapshot !== 'object') return false;
-        for (const node of this._getGroupNodes(group, graph)) {
-            const key = Object.keys(snapshot).find(id => this._idEq(id, node.id));
-            if (key !== undefined) node.mode = snapshot[key];
+    _applyGroupModePlan(changes, affectedGroupIds, {quiet=false, graph=app?.graph}={}) {
+        if(!graph?._nodes)return false;
+        let plan;
+        try {
+            plan=planGroupModeTransition({groups:this.groups,nodes:graph._nodes,changes,affectedGroupIds});
+        } catch(error) {
+            console.warn('[WorkspaceKit] Group mode conflict',error);
+            if(!quiet)void this.showNotice(t('groups.modeConflict'));
+            else if(this._modeConflictGraph!==graph){
+                this._modeConflictGraph=graph;
+                app.extensionManager?.toast?.warning?.(t('groups.modeConflict'));
+            }
+            return false;
         }
-        delete group.executionMode;
-        delete group.executionModeSnapshot;
-        this.updateGroupModeButtons(group.id);
+        for(const [id,mode] of plan.nodeModes){
+            const node=graph.getNodeById?.(id)??graph._nodes.find(n=>String(n.id)===id);
+            if(node&&node.mode!==mode)node.mode=mode;
+        }
+        for(const [gid,patch] of plan.patches){
+            Object.assign(this.groups[gid],patch);
+            this.updateGroupModeButtons(gid);
+        }
+        graph.setDirtyCanvas?.(true,true);
         return true;
     },
 
-    toggleGroupExecutionMode(gid, modeName) {
-        const group = this.groups[gid];
-        const graph = app?.graph;
-        const mode = this._getGroupModeValue(modeName);
-        if (!group || !graph || mode === null) return;
-        const nodes = this._getGroupNodes(group, graph);
-        if (!nodes.length) return;
-
-        if (group.executionMode === modeName && group.executionModeSnapshot) {
-            this._restoreGroupExecutionMode(group, graph);
-        } else {
-            // 仅在第一次进入“旁路/禁用”时保存原模式；从旁路切到禁用时继续使用同一份原始快照。
-            if (!group.executionModeSnapshot || typeof group.executionModeSnapshot !== 'object') {
-                group.executionModeSnapshot = Object.fromEntries(nodes.map(node => [String(node.id), node.mode ?? MODE_ALWAYS]));
-            }
-            group.executionMode = modeName;
-            nodes.forEach(node => { node.mode = mode; });
-            this.updateGroupModeButtons(gid);
-        }
-
-        this.syncGroupsToExtra();
-        this.commitGroupChange(graph);
+    _restoreGroupExecutionMode(group, graph=app?.graph) {
+        if(!groupExecutionMode(group))return false;
+        return this._applyGroupModePlan({[group.id]:null},[group.id],{graph});
     },
 
-    openExecutionPlan() {
-        this._executionPlanPanel ??= createGroupExecutionPlanPanel({ app, api, manager: this, t });
-        this._executionPlanPanel.open();
+    toggleGroupExecutionMode(gid, modeName) {
+        const group=this.groups[gid],graph=app?.graph;
+        if(!group||!graph||!['bypass','mute'].includes(modeName))return false;
+        if(!this._getGroupNodes(group,graph).length&&!groupExecutionMode(group))return false;
+        const next=groupExecutionMode(group)===modeName?null:modeName;
+        if(!this._applyGroupModePlan({[gid]:next},[gid],{graph}))return false;
+        this.syncGroupsToExtra();
+        this.commitGroupChange(graph);
+        return true;
+    },
+
+    registerGroupPlanNode() {
+        return registerGroupPlanNode({app,api,manager:this,t});
     },
 
     _getGroupExecutionTargets(groupIds, graph = app?.graph) {
@@ -3669,60 +3635,7 @@ const Workspace2CanvasGroups = {
 
     /* ── 旁路 ── */
     toggleBypass(gid) {
-        const g = this.groups[gid];
-        if (!g) return;
-        const graph = app?.graph;
-        if (!graph) return;
-
-        const willBypass = !g.bypassed;
-        const mode = willBypass ? MODE_BYPASS : MODE_ALWAYS;
-        const b = g.bounds;
-
-        // 1. 完全子编组（完全位于内部）：切换编组状态，只切换完全落在当前框体内的节点
-        const fullChildGroupIds = this._collectChildGroups(gid);
-        fullChildGroupIds.forEach(id => {
-            const grp = this.groups[id];
-            if (!grp) return;
-            grp.bypassed = willBypass;
-            grp.nodeIds.forEach(nid => {
-                const n = graph._nodes.find(x => x.id === nid || x.id == nid);
-                if (!n?.pos) return;
-                const nw = n.size?.[0] || 200, nh = n.size?.[1] || 100;
-                // T-037: 只切换中心点落在大框体内的节点，与成员判定同规则。
-                if (isNodeInsideGroup(b, { x: n.pos[0], y: n.pos[1], w: nw, h: nh })) {
-                    n.mode = mode;
-                }
-            });
-            this.updateGroupStyle(id);
-        });
-
-        // 2. 部分重叠编组（有重叠但未完全位于内部）：不切换编组状态，只切换完全落在当前编组内的节点
-        // 只对面积比当前编组小的编组生效（大控制小，小不控制大）
-        const fullSet = new Set(fullChildGroupIds);
-        const groupArea = b.w * b.h;
-        for (const [otherGid, otherG] of Object.entries(this.groups)) {
-            if (fullSet.has(otherGid)) continue;
-            const ob = otherG.bounds;
-            if (!ob) continue;
-            const otherArea = ob.w * ob.h;
-            if (otherArea >= groupArea) continue;
-            // 有重叠但未完全位于内部
-            if (this._getOverlapRatio(b, ob) > 0 && !this._isFullyContained(b, ob)) {
-                otherG.nodeIds.forEach(nid => {
-                    const n = graph._nodes.find(x => x.id === nid || x.id == nid);
-                    if (!n?.pos) return;
-                    const nw = n.size?.[0] || 200, nh = n.size?.[1] || 100;
-                    // T-037: 中心点落在当前编组内即受其控制，与成员判定同规则。
-                    if (isNodeInsideGroup(b, { x: n.pos[0], y: n.pos[1], w: nw, h: nh })) {
-                        n.mode = mode;
-                    }
-                });
-            }
-        }
-
-        // Save the committed group state before notifying ChangeTracker.
-        this.syncGroupsToExtra();
-        this.commitGroupChange(graph);
+        return this.toggleGroupExecutionMode(gid,'bypass');
     },
 
     /* 计算子编组被父编组覆盖的面积比例 (0~1) */
@@ -3812,13 +3725,9 @@ const Workspace2CanvasGroups = {
         const ids = [...new Set(groupIds || [])].filter(gid => this.groups[gid]);
         if (!ids.length) return false;
         const graph = app?.graph;
-        for (const gid of ids) {
-            const group = this.groups[gid];
-            if (graph && !this._restoreGroupExecutionMode(group, graph) && group.bypassed) {
-                group.nodeIds.forEach(nid => { const n = graph._nodes.find(x => x.id === nid || x.id == nid); if (n) n.mode = MODE_ALWAYS; });
-            }
-            this.killGroup(gid);
-        }
+        const releases=Object.fromEntries(ids.filter(gid=>groupExecutionMode(this.groups[gid])).map(gid=>[gid,null]));
+        if(Object.keys(releases).length&&!this._applyGroupModePlan(releases,Object.keys(releases),{graph}))return false;
+        for (const gid of ids) this.killGroup(gid);
         this.activeGroupId = this.groups[this.activeGroupId] ? this.activeGroupId : null;
         this.refreshGroupSelection();
         this.syncGroupsToExtra();
@@ -3872,22 +3781,10 @@ const Workspace2CanvasGroups = {
             return false;
         }
 
+        const releases=Object.fromEntries([...groupIds].filter(gid=>groupExecutionMode(this.groups[gid])).map(gid=>[gid,null]));
+        if(Object.keys(releases).length&&!this._applyGroupModePlan(releases,Object.keys(releases),{graph}))return false;
         for (const gid of groupIds) {
-            const group = this.groups[gid];
-            if (!group) continue;
-            for (const node of graph._nodes) {
-                const inGroup = this._idInArray(group.nodeIds || [], node.id) || this._idEq(node._xzgGroupId, gid);
-                if (!inGroup) continue;
-                if (group.executionModeSnapshot && typeof group.executionModeSnapshot === 'object') {
-                    const key = Object.keys(group.executionModeSnapshot).find(id => this._idEq(id, node.id));
-                    if (key !== undefined) node.mode = group.executionModeSnapshot[key];
-                } else if (group.bypassed) {
-                    node.mode = MODE_ALWAYS;
-                }
-                if (this._idEq(node._xzgGroupId, gid)) {
-                    this._clearNodeGroupData(node);
-                }
-            }
+            for(const node of graph._nodes)if(this._idEq(node._xzgGroupId,gid))this._clearNodeGroupData(node);
             this.killGroup(gid);
         }
 
@@ -3931,371 +3828,245 @@ const Workspace2CanvasGroups = {
             // harmless workflow save downgraded the group to its rendered
             // rgba colour and broke native-name colour matching after reload.
             nativeGroupColor: resolveWorkspaceKitGroupNativeColor(g),
+            ...(g.nativeFlags?{nativeFlags:JSON.parse(JSON.stringify(g.nativeFlags))}:{}),
+            ...(g.nativeSourceId!==undefined?{nativeSourceId:g.nativeSourceId}:{}),
         };
     },
 
     // Stage 3: prepare a reversible archive without switching the active
     // representation. The later conversion command will persist this record
     // transactionally before creating native LiteGraph groups.
-    createConversionArchive(timestamp = new Date().toISOString()) {
+    createConversionArchive(timestamp = new Date().toISOString(), groups = this.groups) {
         return createWorkspaceKitGroupConversionArchive(
-            this.groups,
+            groups,
             group => this.serializeGroup(group),
             timestamp
         );
     },
 
     getGroupRepresentation(graph = app?.graph) {
-        return this._nativeRepresentation || graph?.extra?.workspacekit?.groupRepresentation === 'native'
-            ? 'native'
-            : 'workspacekit';
+        return legacyRepresentation(Object.keys(this.groups).length,graph?._groups?.length??0);
     },
 
-    getConversionInfo() {
+    getConversionInfo(scope = 'all') {
         const graph = app?.graph;
-        const workspaceKitGroups = Object.values(this.groups || {}).filter(Boolean);
-        // This is an in-memory concurrency token, not persisted workflow data.
-        // It lets Settings prove that the confirmed action still targets the
-        // same graph and the same WorkspaceKit group payload.
-        const conversionSignature = workspaceKitGroups
-            .map(group => JSON.stringify(this.serializeGroup(group)))
-            .sort()
-            .join('|');
-        const nativeGroupCount = Array.isArray(graph?._groups) ? graph._groups.length : 0;
-        const representation = this.getGroupRepresentation(graph);
-        const restoring = Boolean(this._needRestore && this._pendingGroups);
+        const wkIds=Object.keys(this.groups), nativeGroups=graph?._groups||[];
+        const nativeIds=nativeGroups.map(g=>String(g.id));
+        const nativeSelection=app?.canvas?.selectedItems;
+        const selectedNative=nativeGroups.filter(g=>nativeSelection?.has?.(g)).map(g=>String(g.id));
+        const wkTargetIds=selectConversionIds(wkIds,[...this.selectedGroupIds],scope);
+        const nativeTargetIds=selectConversionIds(nativeIds,selectedNative,scope);
+        // Confirm the whole source and destination state, not names or counts.
+        const conversionSignature=JSON.stringify({
+            wk:wkIds.sort().map(id=>this.serializeGroup(this.groups[id])),
+            native:nativeGroups.map(g=>g.serialize()).sort((a,b)=>String(a.id).localeCompare(String(b.id))),
+            archive:graph?.extra?.workspacekit?.groupConversion??null,
+            wkTargetIds:[...wkTargetIds].sort(),nativeTargetIds:[...nativeTargetIds].sort(),
+        });
+        const workflow=app?.extensionManager?.workflow?.activeWorkflow;
         return {
-            graph,
-            conversionSignature,
-            representation,
-            workspaceKitGroupCount: workspaceKitGroups.length,
-            nativeGroupCount,
-            isReady: Boolean(graph) && !restoring && !this._conversionInProgress,
-            isConverting: Boolean(this._conversionInProgress),
-            isMixed: representation !== 'native' && workspaceKitGroups.length > 0 && nativeGroupCount > 0,
-            hasConversionArchive: Boolean(graph?.extra?.workspacekit?.groupConversion),
+            graph,workflow,workflowPath:workflow?.path,scope,conversionSignature,representation:this.getGroupRepresentation(graph),
+            workspaceKitGroupCount:wkIds.length,nativeGroupCount:nativeIds.length,
+            wkTargetIds,nativeTargetIds,workspaceKitTargetCount:wkTargetIds.length,nativeTargetCount:nativeTargetIds.length,
+            isReady:Boolean(graph&&(!app.rootGraph||graph===app.rootGraph))&&!this._needRestore&&!this._suspendMembershipSync&&!this._conversionInProgress,
+            isConverting:Boolean(this._conversionInProgress),isMixed:wkIds.length>0&&nativeIds.length>0,
+            hasConversionArchive:Boolean(graph?.extra?.workspacekit?.groupConversion),
         };
     },
 
     isConversionSnapshotCurrent(snapshot) {
-        if (!snapshot || snapshot.graph !== app?.graph) return false;
-        const current = this.getConversionInfo();
-        return current.isReady
-            && current.representation === 'workspacekit'
-            && current.workspaceKitGroupCount > 0
-            && current.workspaceKitGroupCount === Number(snapshot.workspaceKitGroupCount || 0)
-            && current.nativeGroupCount === Number(snapshot.nativeGroupCount || 0)
-            && current.conversionSignature === snapshot.conversionSignature;
+        if(!snapshot||snapshot.graph!==app?.graph)return false;
+        const current=this.getConversionInfo(snapshot.scope??'all');
+        return current.isReady&&current.workflow===snapshot.workflow&&current.workflowPath===snapshot.workflowPath
+            &&current.conversionSignature===snapshot.conversionSignature;
     },
 
-    verifyNativeConversionResult({ graph, originalNativeGroups, sourceGroups, nativeGroupIds, archive }) {
-        const sourceNodeIds = new Set(sourceGroups.flatMap(group => group.nodeIds || []).map(String));
-        // Stale-marker judgement lives in the pure conversion-result module so
-        // the T-003 shared-member fixture and its static contract stay aligned.
-        const staleNodeMarkerCount = countStaleWorkspaceKitNodeMarkers({
-            nodes: graph._nodes || [],
-            sourceNodeIds,
-        });
-        const result = validateNativeGroupConversionResult({
-            nativeGroups: graph._groups || [],
-            originalNativeGroups,
-            sourceGroupIds: sourceGroups.map(group => group.id),
-            nativeGroupIds,
-            representation: graph.extra?.workspacekit?.groupRepresentation,
-            archive: graph.extra?.workspacekit?.groupConversion || archive,
-            workspaceKitGroupCount: Object.values(this.groups || {}).filter(Boolean).length,
-            persistedWorkspaceKitGroupCount: Object.keys(graph.extra?.xzgGroups || {}).length,
-            staleNodeMarkerCount,
-        });
-        if (!result.valid) throw new Error(`Native group conversion validation failed: ${result.reason}`);
-        if (Object.keys(this.groupEls || {}).length) {
-            throw new Error("Native group conversion validation failed: WorkspaceKit overlay elements remain");
-        }
-        return result;
-    },
-
-    getNativeGroupConversionSnapshot(graph = app?.graph) {
-        // LiteGraph's Vector4 is array-like/iterable in current ComfyUI builds,
-        // but is not guaranteed to satisfy Array.isArray().  Normalize it here
-        // before handing the data to the portable reverse-conversion planner.
-        const copyVector = value => {
-            if (!value || typeof value[Symbol.iterator] !== "function") return null;
+    getNativeGroupConversionSnapshot(graph = app?.graph, nativeGroups=graph?._groups||[]) {
+        const copyVector=value=>{
+            if(!value||typeof value[Symbol.iterator] !== "function")return null;
             const copied = [...value];
-            return copied.length >= 4 ? copied : null;
+            return copied.length>=4?copied:null;
         };
-        return (graph?._groups || []).map(group => ({
-            id: group.id,
-            title: group.title,
-            pos: Array.isArray(group.pos) ? [...group.pos] : null,
-            size: Array.isArray(group.size) ? [...group.size] : null,
-            bounding: copyVector(group._bounding) || copyVector(group.bounding),
-            color: group.color,
-            nodeIds: Array.isArray(group._nodes) ? group._nodes.map(node => String(node.id)) : [],
-        }));
+        return nativeGroups.map(group=>{
+            group.recomputeInsideNodes?.();
+            const bounding=copyVector(group.getBounding?.()??group._bounding) || copyVector(group.bounding);
+            // Native group membership is derived by its own current geometry.
+            const members=group.nodes??group._nodes??[];
+            return {id:group.id,title:group.title,bounding,color:group.color,
+                flags:JSON.parse(JSON.stringify(group.flags??{})),
+                nodeIds:[...members].map(n=>String(n.id))};
+        });
     },
 
-    verifyWorkspaceKitConversionResult({ graph, plan, existingIds = [], removedNativeGroups }) {
-        const persistedGroups = graph.extra?.xzgGroups || {};
-        // T-206: after a mixed-state reverse conversion the result is the union
-        // of the pre-existing WorkspaceKit groups and the freshly converted ones.
-        const expectedIds = [...new Set([...existingIds, ...Object.keys(plan.groups || {})])].map(String).sort();
-        const activeIds = Object.keys(this.groups || {}).sort();
-        const persistedIds = Object.keys(persistedGroups).sort();
-        if (graph.extra?.workspacekit?.groupRepresentation !== 'workspacekit') {
-            throw new Error('WorkspaceKit conversion validation failed: representation was not set to WorkspaceKit');
+    // Keep legacy API names; the scope is now explicit in a confirmation
+    // snapshot. A one-item selection is a single-group conversion.
+    convertCurrentWorkflowToNative(expectedSnapshot = null) {
+        return this._convertGroups('native',expectedSnapshot);
+    },
+    convertCurrentWorkflowToWorkspaceKit(expectedSnapshot = null) {
+        return this._convertGroups('workspacekit',expectedSnapshot);
+    },
+
+    _convertGroups(direction,expectedSnapshot=null) {
+        const graph=app?.graph,canvas=app?.canvas;
+        const GroupCtor=globalThis.LiteGraph?.LGraphGroup||globalThis.LGraphGroup;
+        if(!graph||graph!== (app.rootGraph||graph)||typeof graph.add!=='function'||typeof graph.remove!=='function'||typeof GroupCtor!=='function')
+            throw new Error('Conversion is available only on a supported root graph.');
+        if(this._conversionInProgress)return {converted:0,inProgress:true};
+        this._syncMembershipIndex(true);
+        if(expectedSnapshot&&!this.isConversionSnapshotCurrent(expectedSnapshot))return {converted:0,stale:true};
+        const info=this.getConversionInfo(expectedSnapshot?.scope??'all');
+        if(!info.isReady)return {converted:0,stale:true};
+        const originalNativeGroups=[...(graph._groups||[])],originalGroups=this.groups;
+        const originalExtra=graph.extra===undefined?undefined:JSON.parse(JSON.stringify(graph.extra));
+        const originalSelection=new Set(this.selectedGroupIds),originalNativeSelection=[...(canvas?.selectedItems||[])];
+        const originalActive=this.activeGroupId;
+        const originalNodeData=new Map((graph._nodes||[]).map(node=>[node,{
+            groupId:node._xzgGroupId,groupData:node._xzgGroupData,legacy:node._xzgGroup,propertyGroup:node.properties?._xzgGroup,mode:node.mode,
+        }]));
+        const originalLegacy=this._legacyNativeOnly;
+        const nextGroups={...originalGroups};
+        const previous=reconcileConversionArchive(graph.extra?.workspacekit?.groupConversion,originalNativeGroups.map(g=>String(g.id)),Object.keys(originalGroups));
+        const nativeGroupIds={},addedGroups=[],removedNativeGroups=[];
+        let archive=previous,plan=null,sourceGroups=[],nativeSnapshots=[];
+        const sourceIds=direction==='native'?info.wkTargetIds:info.nativeTargetIds;
+        if(!sourceIds.length)return {converted:0,representation:info.representation,empty:true};
+        if(direction==='native'){
+            sourceGroups=sourceIds.map(id=>originalGroups[id]);
+            const knownNodeIds=new Set((graph._nodes||[]).map(n=>String(n.id)));
+            for(const group of sourceGroups){
+                const b=group.bounds;
+                if(!b||![b.x,b.y,b.w,b.h].every(Number.isFinite)||b.w<=0||b.h<=0)throw new Error('Invalid bounds: '+group.title);
+                if((group.nodeIds||[]).some(id=>!knownNodeIds.has(String(id))))throw new Error('Missing group member: '+group.title);
+                // Native frames cannot own WK mute/bypass claims. Preserve
+                // exact node state; require the user to restore the source first.
+                if(groupExecutionMode(group))throw new Error(t('groups.convertActiveMode'));
+            }
+            const addition=this.createConversionArchive(new Date().toISOString(),sourceGroups);
+            const checked=validateWorkspaceKitGroupConversionArchive(addition);
+            if(!checked.valid)throw new Error(checked.reason);
+            archive=mergeForwardArchive(previous,addition,{});
+        } else {
+            const chosen=new Set(sourceIds);
+            removedNativeGroups.push(...originalNativeGroups.filter(g=>chosen.has(String(g.id))));
+            nativeSnapshots=this.getNativeGroupConversionSnapshot(graph,removedNativeGroups);
+            if(nativeSnapshots.some(g=>g.flags?.pinned))throw new Error(t('groups.convertPinned'));
+            plan=createNativeToWorkspaceKitConversionPlan({archive:previous,nativeGroupIds:previous.nativeGroupIds,nativeGroups:nativeSnapshots,reservedIds:Object.keys(originalGroups)});
+            // Historical active-mode archives remain reversible only when
+            // the original claims agree with the current actual node modes.
+            // Do not replay an old mute/bypass over manual native edits.
+            Object.assign(nextGroups,plan.groups);
+            const activeIds=Object.keys(plan.groups).filter(id=>groupExecutionMode(plan.groups[id]));
+            if(activeIds.length){
+                const claimed=new Set(activeIds.flatMap(id=>[...plan.groups[id].nodeIds,...Object.keys(plan.groups[id].executionModeSnapshot??{})]).map(String));
+                const remainingActive=Object.entries(previous.nativeGroupIds).filter(([id,nativeId])=>!chosen.has(String(nativeId))&&groupExecutionMode(previous.groups[id]));
+                if(remainingActive.some(([id])=>(previous.groups[id].nodeIds??[]).some(nid=>claimed.has(String(nid)))))throw new Error(t('groups.convertArchivedMode'));
+                let modePlan;
+                try{modePlan=planGroupModeTransition({groups:nextGroups,nodes:graph._nodes,affectedGroupIds:activeIds});}
+                catch{throw new Error(t('groups.convertArchivedMode'));}
+                if([...modePlan.nodeModes].some(([id,mode])=>graph._nodes.find(n=>String(n.id)===id)?.mode!==mode))throw new Error(t('groups.convertArchivedMode'));
+                for(const [id,patch] of modePlan.patches)if(plan.groups[id])Object.assign(plan.groups[id],patch);
+            }
+            archive=consumeReverseMappings(previous,sourceIds);
         }
-        if ((graph._groups || []).some(group => removedNativeGroups.includes(group))) {
-            throw new Error('WorkspaceKit conversion validation failed: native groups remain');
-        }
-        if (JSON.stringify(activeIds) !== JSON.stringify(expectedIds) || JSON.stringify(persistedIds) !== JSON.stringify(expectedIds)) {
-            throw new Error('WorkspaceKit conversion validation failed: restored group data does not match the plan');
-        }
-        if (Object.keys(this.groupEls || {}).length !== expectedIds.length) {
-            throw new Error('WorkspaceKit conversion validation failed: overlay elements do not match restored groups');
-        }
+        this._conversionInProgress=true;
+        try {
+            if(direction==='native'){
+                for(const source of sourceGroups){
+                    const b=source.bounds,native=new GroupCtor(source.title??'Group');
+                    native.pos=[b.x,b.y];native.size=[b.w,b.h];
+                    const color=nativeColorFromWorkspaceKitGroup(source);if(color)native.color=color;
+                    if(source.nativeFlags)native.flags=JSON.parse(JSON.stringify(source.nativeFlags));
+                    graph.add(native);
+                    addedGroups.push(native);
+                    if(!graph._groups.includes(native)||native.id===undefined||native.id===-1)throw new Error('Native group was not registered');
+                    nativeGroupIds[source.id]=native.id;
+                    native.recomputeInsideNodes?.();
+                    delete nextGroups[source.id];
+                }
+                archive.nativeGroupIds={...archive.nativeGroupIds,...nativeGroupIds};
+            }else{
+                for(const native of removedNativeGroups)graph.remove(native);
+            }
+            const workspacekit={...(graph.extra?.workspacekit||{}),groupConversion:archive};
+            if(direction==='workspacekit'){
+                const old=workspacekit.nativeGroupConversion;
+                const prior=Array.isArray(old?.groups)?old.groups:[];
+                const map=new Map(prior.map(g=>[String(g.id),g]));
+                for(const g of nativeSnapshots)map.set(String(g.id),g);
+                workspacekit.nativeGroupConversion={schemaVersion:1,source:'native',convertedAt:new Date().toISOString(),groups:[...map.values()]};
+            }
+            graph.extra=graph.extra||{};graph.extra.workspacekit=workspacekit;
+            this.groups=nextGroups;
+            this._legacyNativeOnly=false;
+            this.selectedGroupIds=new Set([...originalSelection].filter(id=>nextGroups[id]));
+            const selectedNativeSet=new Set(originalNativeSelection);
+            if(direction==='workspacekit'){
+                const reverseIds=Object.keys(plan.groups);
+                removedNativeGroups.forEach((g,i)=>{if(selectedNativeSet.has(g))this.selectedGroupIds.add(reverseIds[i]);});
+            }
+            this.activeGroupId=nextGroups[originalActive]?originalActive:null;
+            this._frameGestures?.cancel();
+            this.rebuildAllEls();
+            this.syncGroupsToExtra();
+            const expectedNative=originalNativeGroups.filter(g=>!removedNativeGroups.includes(g)).concat(addedGroups);
+            this.verifyWorkspaceKitConversionResult({graph,expectedIds:Object.keys(nextGroups),expectedNative});
+            // Every new native identity must be unique and point to its own
+            // detached archive; every unconverted object remains the same.
+            if(direction==='native')this.verifyNativeConversionResult({graph,originalNativeGroups,sourceGroups,nativeGroupIds,archive});
+            const keepSelection=originalNativeSelection.filter(item=>!removedNativeGroups.includes(item));
+            if(direction==='native')sourceGroups.forEach((g,i)=>{if(originalSelection.has(g.id))keepSelection.push(addedGroups[i]);});
+            if(canvas?.selectItems&&originalNativeSelection.length+keepSelection.length>0)canvas.selectItems(keepSelection);
+            this.refreshGroupSelection();
+            this.commitGroupChange(graph);
+            return {converted:sourceIds.length,representation:this.getGroupRepresentation(graph),archive,nativeGroupIds,plan,mergedGroupCount:Object.keys(nextGroups).length};
+        }catch(error){
+            // Restore only objects this transaction touched. Keep original
+            // node modes and complete legacy markers, plus unrelated metadata.
+            for(const g of [...(graph._groups||[])])if(!originalNativeGroups.includes(g))graph.remove(g);
+            for(const g of originalNativeGroups)if(!graph._groups.includes(g))graph.add(g);
+            if(originalExtra===undefined)delete graph.extra;else graph.extra=originalExtra;
+            for(const [node,state] of originalNodeData){
+                node._xzgGroupId=state.groupId;node._xzgGroupData=state.groupData;
+                if(state.legacy===undefined)delete node._xzgGroup;else node._xzgGroup=state.legacy;
+                if(state.propertyGroup===undefined){if(node.properties)delete node.properties._xzgGroup;}
+                else (node.properties??={})._xzgGroup=state.propertyGroup;
+                if(node.mode!==state.mode)node.mode=state.mode;
+            }
+            this.groups=originalGroups;this.selectedGroupIds=originalSelection;this.activeGroupId=originalActive;
+            this._legacyNativeOnly=originalLegacy;this.rebuildAllEls();
+            this._writeRecoveryBackup(originalExtra?.xzgGroups??{});
+            if(canvas?.selectItems)canvas.selectItems(originalNativeSelection);
+            this.refreshGroupSelection();graph.setDirtyCanvas?.(true,true);
+            throw error;
+        }finally{this._conversionInProgress=false;}
+    },
+
+    verifyWorkspaceKitConversionResult({graph,expectedIds,expectedNative}){
+        const sorted=ids=>JSON.stringify(ids.map(String).sort());
+        if(sorted(Object.keys(this.groups))!==sorted(expectedIds)||sorted(Object.keys(graph.extra?.xzgGroups??{}))!==sorted(expectedIds)||sorted(Object.keys(this.groupEls))!==sorted(expectedIds))
+            throw new Error('Converted WK group/overlay/persistence mismatch');
+        if(graph._groups.length!==expectedNative.length||expectedNative.some(g=>!graph._groups.includes(g)))
+            throw new Error('Unrelated native group changed');
+        const ids=graph._groups.map(g=>String(g.id));
+        if(new Set(ids).size!==ids.length)throw new Error('Duplicate native identity');
         return true;
     },
 
-    /**
-     * Convert the current workflow's active WorkspaceKit overlays to native
-     * LiteGraph groups. Existing native groups are preserved. The archive is
-     * written only after every source group and native constructor capability
-     * has been validated; any mutation failure removes all newly added groups
-     * and restores the graph metadata and node snapshots.
-     */
-    convertCurrentWorkflowToNative(expectedSnapshot = null) {
-        const graph = app?.graph;
-        const GroupCtor = globalThis.LiteGraph?.LGraphGroup || globalThis.LGraphGroup;
-        if (!graph || typeof graph.add !== 'function' || typeof graph.remove !== 'function' || typeof GroupCtor !== 'function') {
-            throw new Error('This ComfyUI frontend does not expose native canvas-group support.');
-        }
-        if (this._conversionInProgress) {
-            return { converted: 0, representation: this.getGroupRepresentation(graph), inProgress: true };
-        }
-        if (expectedSnapshot && !this.isConversionSnapshotCurrent(expectedSnapshot)) {
-            return { converted: 0, representation: this.getGroupRepresentation(graph), stale: true };
-        }
-        if (this._nativeRepresentation || graph.extra?.workspacekit?.groupRepresentation === 'native') {
-            return { converted: 0, representation: 'native', alreadyNative: true };
-        }
-
-        const sourceGroups = Object.values(this.groups || {}).filter(Boolean);
-        if (!sourceGroups.length) {
-            return { converted: 0, representation: 'workspacekit', empty: true };
-        }
-        const archive = this.createConversionArchive();
-        const archiveCheck = validateWorkspaceKitGroupConversionArchive(archive);
-        if (!archiveCheck.valid) throw new Error(`Cannot archive WorkspaceKit groups: ${archiveCheck.reason}`);
-        const nodeIds = new Set((graph._nodes || []).map(node => String(node.id)));
-        for (const group of sourceGroups) {
-            const b = group.bounds;
-            if (!b || ![b.x, b.y, b.w, b.h].every(value => Number.isFinite(Number(value))) || Number(b.w) <= 0 || Number(b.h) <= 0) {
-                throw new Error(`Group "${group.title || group.id}" has invalid bounds.`);
-            }
-            for (const nodeId of group.nodeIds || []) {
-                if (!nodeIds.has(String(nodeId))) {
-                    throw new Error(`Group "${group.title || group.id}" references a missing node.`);
-                }
-            }
-        }
-
-        const originalExtra = graph.extra ? JSON.parse(JSON.stringify(graph.extra)) : undefined;
-        const originalNativeGroups = [...(graph._groups || [])];
-        const originalNativeRepresentation = this._nativeRepresentation;
-        const originalGroups = this.groups;
-        const originalNodeData = new Map();
-        const sourceNodeIds = new Set(sourceGroups.flatMap(group => group.nodeIds || []).map(id => String(id)));
-        for (const node of graph._nodes || []) {
-            if (!sourceNodeIds.has(String(node.id))) continue;
-            originalNodeData.set(node, {
-                groupId: node._xzgGroupId,
-                groupData: node._xzgGroupData,
-                propertyGroup: node.properties?._xzgGroup,
-            });
-        }
-
-        const addedGroups = [];
-        this._conversionInProgress = true;
-        try {
-            const nativeGroupIds = {};
-            for (const source of sourceGroups) {
-                const bounds = source.bounds;
-                const native = new GroupCtor(source.title || 'Group');
-                native.pos = [Number(bounds.x), Number(bounds.y)];
-                native.size = [Math.max(140, Number(bounds.w)), Math.max(80, Number(bounds.h))];
-                const nativeColor = nativeColorFromWorkspaceKitGroup(source);
-                if (nativeColor) native.color = nativeColor;
-                graph.add(native);
-                addedGroups.push(native);
-                nativeGroupIds[source.id] = native.id;
-            }
-            for (const native of addedGroups) {
-                native.recomputeInsideNodes?.();
-            }
-
-            const workspacekit = graph.extra?.workspacekit && typeof graph.extra.workspacekit === 'object'
-                ? JSON.parse(JSON.stringify(graph.extra.workspacekit))
-                : {};
-            workspacekit.groupRepresentation = 'native';
-            workspacekit.groupConversion = {
-                ...archive,
-                nativeGroupIds,
-            };
-            graph.extra = graph.extra || {};
-            graph.extra.workspacekit = workspacekit;
-            graph.extra.xzgGroups = {};
-
-            for (const node of graph._nodes || []) {
-                if (sourceNodeIds.has(String(node.id))) this._clearNodeGroupData(node);
-            }
-            this.groups = {};
-            this.groupEls = {};
-            this.selectedGroupIds = new Set();
-            this._pendingGroups = null;
-            this._needRestore = false;
-            this._nativeRepresentation = true;
-            this.rebuildAllEls();
-            this.syncGroupsToExtra();
-            this.verifyNativeConversionResult({
-                graph,
-                originalNativeGroups,
-                sourceGroups,
-                nativeGroupIds,
-                archive,
-            });
-            this.commitGroupChange(graph);
-            console.log('[Workspace2 Canvas Groups] 已转换为 ComfyUI 原生编组:', addedGroups.length);
-            return {
-                converted: addedGroups.length,
-                representation: 'native',
-                archive,
-                nativeGroupIds,
-            };
-        } catch (error) {
-            for (const native of addedGroups.reverse()) {
-                try { graph.remove(native); } catch {}
-            }
-            if (originalExtra === undefined) delete graph.extra;
-            else graph.extra = originalExtra;
-            for (const [node, state] of originalNodeData) {
-                node._xzgGroupId = state.groupId;
-                node._xzgGroupData = state.groupData;
-                node.properties = node.properties || {};
-                if (state.propertyGroup === undefined) delete node.properties._xzgGroup;
-                else node.properties._xzgGroup = state.propertyGroup;
-            }
-            this.groups = originalGroups;
-            this._nativeRepresentation = originalNativeRepresentation;
-            this.rebuildAllEls();
-            graph.setDirtyCanvas?.(true, true);
-            throw error;
-        } finally {
-            this._conversionInProgress = false;
-        }
-    },
-
-    /**
-     * Convert all current native LiteGraph groups back to active WorkspaceKit
-     * groups. Current native geometry/title/member IDs are authoritative;
-     * forward-conversion archives contribute the original visual/execution
-     * style only. This method is intentionally not exposed in Settings until
-     * the transaction and real-page acceptance batches are complete.
-     */
-    convertCurrentWorkflowToWorkspaceKit() {
-        const graph = app?.graph;
-        if (!graph || typeof graph.add !== 'function' || typeof graph.remove !== 'function') {
-            throw new Error('This ComfyUI frontend does not expose native canvas-group support.');
-        }
-        if (this._conversionInProgress) {
-            return { converted: 0, representation: this.getGroupRepresentation(graph), inProgress: true };
-        }
-        // T-206 (2026-07-28): the reverse conversion now works from a mixed
-        // canvas too. Existing WorkspaceKit overlay groups are preserved and the
-        // current native groups are converted and merged into them, instead of
-        // the old "pure native only" guard that returned a no-op. A pure
-        // WorkspaceKit canvas with no native groups is still a no-op.
-        const existingGroups = this.groups && typeof this.groups === 'object' ? this.groups : {};
-        const existingIds = Object.keys(existingGroups);
-        const hasNativeGroups = Array.isArray(graph._groups) && graph._groups.length > 0;
-        if (!hasNativeGroups) {
-            return { converted: 0, representation: this.getGroupRepresentation(graph), alreadyWorkspaceKit: true };
-        }
-        const archive = graph.extra?.workspacekit?.groupConversion;
-        const nativeGroupIds = archive?.nativeGroupIds;
-        const nativeGroups = this.getNativeGroupConversionSnapshot(graph);
-        const plan = createNativeToWorkspaceKitConversionPlan({ archive, nativeGroupIds, nativeGroups, reservedIds: existingIds });
-        // Merge: keep the live WorkspaceKit groups, add the newly converted ones.
-        // The planner reserved existingIds so plan.groups cannot collide.
-        const mergedGroups = { ...JSON.parse(JSON.stringify(existingGroups)), ...JSON.parse(JSON.stringify(plan.groups)) };
-        const originalExtra = graph.extra ? JSON.parse(JSON.stringify(graph.extra)) : undefined;
-        const originalNativeGroups = [...(graph._groups || [])];
-        const originalNativeRepresentation = this._nativeRepresentation;
-        const originalGroups = this.groups;
-        const originalNodeData = new Map((graph._nodes || []).map(node => [node, {
-            groupId: node._xzgGroupId,
-            groupData: node._xzgGroupData,
-            propertyGroup: node.properties?._xzgGroup,
-        }]));
-
-        this._conversionInProgress = true;
-        try {
-            for (const native of originalNativeGroups) graph.remove(native);
-            const workspacekit = graph.extra?.workspacekit && typeof graph.extra.workspacekit === 'object'
-                ? JSON.parse(JSON.stringify(graph.extra.workspacekit))
-                : {};
-            workspacekit.groupRepresentation = 'workspacekit';
-            workspacekit.nativeGroupConversion = {
-                schemaVersion: 1,
-                source: 'native',
-                convertedAt: new Date().toISOString(),
-                groups: nativeGroups,
-            };
-            graph.extra = graph.extra || {};
-            graph.extra.workspacekit = workspacekit;
-            graph.extra.xzgGroups = JSON.parse(JSON.stringify(mergedGroups));
-
-            this._nativeRepresentation = false;
-            this._pendingGroups = null;
-            this._needRestore = false;
-            this.groups = JSON.parse(JSON.stringify(mergedGroups));
-            this.groupEls = {};
-            this.selectedGroupIds = new Set();
-            this.rebuildAllEls();
-            this.writeGroupDataToNodes(mergedGroups);
-            this.syncGroupsToExtra();
-            this.verifyWorkspaceKitConversionResult({ graph, plan, existingIds, removedNativeGroups: originalNativeGroups });
-            this.commitGroupChange(graph);
-            console.log('[Workspace2 Canvas Groups] 已转换回 WorkspaceKit 编组:', Object.keys(plan.groups).length, '合并后共', Object.keys(mergedGroups).length);
-            return {
-                converted: Object.keys(plan.groups).length,
-                representation: 'workspacekit',
-                plan,
-                mergedGroupCount: Object.keys(mergedGroups).length,
-            };
-        } catch (error) {
-            this.groups = {};
-            this.groupEls = {};
-            this.rebuildAllEls();
-            if (originalExtra === undefined) delete graph.extra;
-            else graph.extra = originalExtra;
-            for (const native of originalNativeGroups) {
-                if (!(graph._groups || []).includes(native)) graph.add(native);
-            }
-            for (const [node, state] of originalNodeData) {
-                node._xzgGroupId = state.groupId;
-                node._xzgGroupData = state.groupData;
-                node.properties = node.properties || {};
-                if (state.propertyGroup === undefined) delete node.properties._xzgGroup;
-                else node.properties._xzgGroup = state.propertyGroup;
-            }
-            this.groups = originalGroups;
-            this._nativeRepresentation = originalNativeRepresentation;
-            this.rebuildAllEls();
-            graph.setDirtyCanvas?.(true, true);
-            throw error;
-        } finally {
-            this._conversionInProgress = false;
-        }
+    verifyNativeConversionResult({graph,originalNativeGroups,sourceGroups,nativeGroupIds,archive}){
+        const expected=Object.keys(this.groups);
+        const removed=new Set(sourceGroups.map(g=>String(g.id)));
+        // A shared member may legitimately retain the marker of another WK
+        // frame. Only markers to removed logical identities are stale.
+        const stale=(graph._nodes||[]).filter(n=>[n._xzgGroupId,n._xzgGroupData?.id,n._xzgGroup?.id,n.properties?._xzgGroup?.id].some(id=>removed.has(String(id)))).length;
+        const result=validateNativeGroupConversionResult({
+            nativeGroups:graph._groups,originalNativeGroups,sourceGroupIds:[...removed],
+            nativeGroupIds,representation:graph.extra?.workspacekit?.groupRepresentation,archive,
+            workspaceKitGroupCount:expected.length,persistedWorkspaceKitGroupCount:Object.keys(graph.extra?.xzgGroups??{}).length,
+            expectedWorkspaceKitGroupCount:expected.length,staleNodeMarkerCount:stale,
+        });
+        if(!result.valid)throw new Error('Native conversion validation failed: '+result.reason);
+        return result;
     },
 
     writeGroupDataToNodes(groupData = null) {
@@ -4311,6 +4082,7 @@ const Workspace2CanvasGroups = {
         for (const node of graph._nodes) {
             const match = nodeGroupMap[node.id] || Object.entries(nodeGroupMap).find(([key]) => key == node.id)?.[1];
             if (match) {
+                delete node._xzgGroup; // old direct marker is a migration source only
                 node._xzgGroupId = match.groupId;
                 node._xzgGroupData = JSON.parse(JSON.stringify(match.groupData));
                 node.properties = node.properties || {};
@@ -4353,13 +4125,13 @@ const Workspace2CanvasGroups = {
 
     _matchingRecoveryGroups() {
         const envelope = this._recoveryBackupEnvelope || this._readRecoveryBackup();
-        if (!envelope || this._nativeRepresentation) return null;
+        if (!envelope || this._legacyNativeOnly) return null;
         return recoverableGroupsForScope(envelope, this._currentRecoveryScope());
     },
 
     _writeRecoveryBackup(groupData) {
         try {
-            if (!groupData || !Object.keys(groupData).length || this._nativeRepresentation) {
+            if (!groupData || !Object.keys(groupData).length) {
                 localStorage.removeItem('xzg_groups_backup');
                 this._recoveryBackupEnvelope = null;
                 return;
@@ -4388,8 +4160,13 @@ const Workspace2CanvasGroups = {
         }
         app.graph.extra = app.graph.extra || {};
         app.graph.extra.xzgGroups = gd;
+        // Legacy readers may still use this marker; it is derived from actual
+        // group collections and never controls the canonical map.
+        (app.graph.extra.workspacekit??={}).groupRepresentation=this.getGroupRepresentation(app.graph);
+        this._legacyNativeOnly=false;
         this.writeGroupDataToNodes(gd);
         this._writeRecoveryBackup(gd);
+        this._groupPlanRuntime?.refresh();
     },
 
     setupSerializationHooks(retryCount = 0) {
@@ -4438,7 +4215,9 @@ const Workspace2CanvasGroups = {
                                 this._xzgGroupId = null;
                                 this._xzgGroupData = null;
                             }
-                            self._needRestore = true;
+                            // Node.configure also runs for clipboard paste.
+                            // Only root LGraph.configure owns workflow restore.
+                            // Legacy node markers remain readable during that load.
                         }
                     };
                 }
@@ -4460,11 +4239,11 @@ const Workspace2CanvasGroups = {
                         // Only the live root graph may transition WorkspaceKit state.
                         const root = app?.rootGraph || app?.graph;
                         if (root && this !== root) return c.apply(this, arguments);
-                        const nativeRepresentation = d?.extra?.workspacekit?.groupRepresentation === 'native';
-                        self._nativeRepresentation = nativeRepresentation;
-                        // Canonical metadata takes precedence over the old top-level
-                        // _xzgGroups field (including an intentional empty object).
-                        const pendingFromTop = nativeRepresentation ? null : (d?.extra?.xzgGroups ?? d?._xzgGroups ?? null);
+                        const nativeOnlyLegacy = legacyNativeOnly(d);
+                        self._legacyNativeOnly = nativeOnlyLegacy;
+                        // An explicit canonical map wins even with an obsolete
+                        // native-only compatibility marker.
+                        const pendingFromTop = d?.extra?.xzgGroups ?? d?._xzgGroups ?? null;
                         if (pendingFromTop) console.log('[Workspace2 Canvas Groups] LGraph.configure检测到编组数据:', Object.keys(pendingFromTop).length, '个');
                         const result = c.apply(this, arguments);
 
@@ -4479,12 +4258,13 @@ const Workspace2CanvasGroups = {
                         if (recoveryEnvelope) self._recoveryBackupEnvelope = recoveryEnvelope;
                         self._allowScopedRecovery = Boolean(
                             self._bootRecoveryOpen
-                            && !nativeRepresentation
+                            && !nativeOnlyLegacy
+                            && !(d?.extra?.workspacekit?.groupRepresentation==='native'&&!hasSavedGroups)
                             && !hasSavedGroups
                             && recoveryEnvelope
                         );
                         self._pendingGroups = pendingFromTop;
-                        if (app.graph._nodes?.length || self._allowScopedRecovery) {
+                        if (app.graph && (app.graph._nodes?.length || hasSavedGroups || app.graph._groups?.length || self._allowScopedRecovery || Object.hasOwn(d?.extra??{},'xzgGroups'))) {
                             console.log('[Workspace2 Canvas Groups] LGraph.configure调度恢复');
                             self._restoreAfterLoad();
                         }
@@ -4564,22 +4344,14 @@ const Workspace2CanvasGroups = {
         const hasIncomingGroupData = this._pendingGroups !== null && this._pendingGroups !== undefined;
         // Node-level fields are a one-way migration source only. Once an
         // explicit workflow group map exists, even {} means "no groups".
-        const allowLegacyNodeRecovery = !hasCanonicalGroupData && !hasIncomingGroupData && !recoveredFromBackup;
+        const allowLegacyNodeRecovery = !this._legacyNativeOnly && !hasCanonicalGroupData && !hasIncomingGroupData && !recoveredFromBackup;
 
-        if (this._nativeRepresentation || app.graph.extra?.workspacekit?.groupRepresentation === 'native') {
-            this._nativeRepresentation = true;
-            this._pendingGroups = null;
-            this.groups = {};
-            this._writeRecoveryBackup({});
-            // Native groups are now the only active representation.  Clear
-            // stale WorkspaceKit node markers before rebuilding the overlay;
-            // otherwise the legacy fallback scan below can resurrect the old
-            // DOM group after a reload.
-            for (const node of app.graph._nodes || []) this._clearNodeGroupData(node);
-            this.rebuildAllEls();
-            this._restoreReady = true;
-            this._bootRecoveryOpen = false;
-            this._allowScopedRecovery = false;
+        if(this._legacyNativeOnly&&!hasCanonicalGroupData&&!hasIncomingGroupData){
+            // Only a genuinely old native-only file without any canonical map
+            // needs suppression of legacy per-node backups.
+            this._pendingGroups=null;this.groups={};
+            this.syncGroupsToExtra();this.rebuildAllEls();
+            this._restoreReady=true;this._bootRecoveryOpen=false;this._allowScopedRecovery=false;
             return;
         }
 
@@ -4602,7 +4374,8 @@ const Workspace2CanvasGroups = {
         }
 
         if (!app.graph._nodes?.length) {
-            if (recoveredFromBackup) this.syncGroupsToExtra();
+            if (recoveredFromBackup||hasCanonicalGroupData||hasIncomingGroupData) this.syncGroupsToExtra();
+            this._reconcileLoadedConversionMetadata();
             this.rebuildAllEls();
             this._restoreReady = true;
             this._bootRecoveryOpen = false;
@@ -4688,6 +4461,7 @@ const Workspace2CanvasGroups = {
         }
         this.rebuildAllEls();
         this.applyBypassStates();
+        this._reconcileLoadedConversionMetadata();
         this._restoreReady = true;
         this._bootRecoveryOpen = false;
         this._allowScopedRecovery = false;
@@ -4699,21 +4473,22 @@ const Workspace2CanvasGroups = {
             nodeBackupCount: Object.keys(groupDataMap || {}).length,
             groups: Object.fromEntries(Object.entries(this.groups).map(([gid, group]) => [gid, this.serializeGroup(group)])),
         };
+        this._groupPlanRuntime?.refresh();
         console.log('[Workspace2 Canvas Groups] 恢复完成，编组数量:', Object.keys(this.groups).length);
     },
 
+    _reconcileLoadedConversionMetadata(){
+        // Only live ID links are pruned; keep detached historical records.
+        // Invalid/ambiguous archives remain untouched, and conversion refuses
+        // them at the transaction boundary.
+        const graph=app?.graph,meta=graph?.extra?.workspacekit;
+        if(meta?.groupConversion){try{meta.groupConversion=reconcileConversionArchive(meta.groupConversion,(graph._groups||[]).map(g=>String(g.id)),Object.keys(this.groups));}catch(error){console.warn('[WorkspaceKit] conversion archive needs review',error);}}
+        if(meta)meta.groupRepresentation=this.getGroupRepresentation(graph);
+    },
+
     applyBypassStates() {
-        const g = app?.graph;
-        if (!g?._nodes) return;
-        for (const grp of Object.values(this.groups)) {
-            // 只重放当前由编组控制的模式。普通编组绝不能在工作流恢复时强制写回
-            // MODE_ALWAYS，否则会覆盖用户在 ComfyUI 中独立设置的旁路/禁用状态。
-            const controlledMode = grp.executionMode ? this._getGroupModeValue(grp.executionMode) : (grp.bypassed ? MODE_BYPASS : null);
-            if (controlledMode === null) continue;
-            this._getGroupNodes(grp, g).forEach(node => { node.mode = controlledMode; });
-            this.updateGroupModeButtons(grp.id);
-        }
-        g.setDirtyCanvas?.(true, true);
+        const ids=Object.keys(this.groups).filter(id=>groupExecutionMode(this.groups[id]));
+        if(ids.length)this._applyGroupModePlan({},ids,{quiet:true});
     }
 };
 

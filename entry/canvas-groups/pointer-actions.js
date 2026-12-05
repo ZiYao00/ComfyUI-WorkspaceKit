@@ -1,209 +1,94 @@
-// Semantic pointer actions and configurable mouse gestures for WorkspaceKit
-// canvas groups. Gesture persistence lives here so Settings and the canvas
-// runtime share one normalization/migration path.
-
+// Canonical v3 gesture -> action settings. V1/V2 enter through migration only.
 export const GROUP_POINTER_ACTION = Object.freeze({
-  BYPASS: "group.toggleIgnore",
-  MUTE: "group.toggleDisable",
-  SELECT: "group.toggleSelection",
-  // Compatibility token used by the legacy modifier -> action settings shape.
-  DISABLED: "group.disabled",
+  BYPASS:"group.toggleIgnore", MUTE:"group.toggleDisable",
+  SELECT:"group.toggleSelection", DISABLED:"group.disabled",
 });
-
-export const GROUP_POINTER_MODIFIER = Object.freeze({
-  CONTROL: "control",
-  ALT: "alt",
-  SHIFT: "shift",
-  NONE: "none",
-  DISABLED: "disabled",
+const A=GROUP_POINTER_ACTION;
+export const GROUP_POINTER_BINDINGS_KEY="workspace2.canvasGroups.pointerBindings";
+export const GROUP_POINTER_BINDINGS_BACKUP_KEY=GROUP_POINTER_BINDINGS_KEY+".legacy";
+export const GROUP_POINTER_BINDINGS_VERSION=3;
+export const CONFIGURABLE_GESTURES=Object.freeze(["none","control","alt"]);
+export const CLICK_ACTIONS=Object.freeze([A.DISABLED,A.BYPASS,A.MUTE]);
+export const DEFAULT_GROUP_POINTER_BINDINGS=Object.freeze({none:A.BYPASS,control:A.MUTE,alt:A.DISABLED});
+const LEGACY_DEFAULT=Object.freeze({
+ [A.BYPASS]:{modifier:"control",button:"left"},
+ [A.MUTE]:{modifier:"alt",button:"left"},
+ [A.SELECT]:{modifier:"shift",button:"left"},
 });
-
-export const GROUP_POINTER_BUTTON = Object.freeze({
-  LEFT: "left",
-  MIDDLE: "middle",
-  RIGHT: "right",
-});
-
-export const GROUP_POINTER_BINDINGS_KEY = "workspace2.canvasGroups.pointerBindings";
-export const GROUP_POINTER_BINDINGS_VERSION = 2;
-
-export const GROUP_POINTER_ACTIONS = Object.freeze([
-  GROUP_POINTER_ACTION.BYPASS,
-  GROUP_POINTER_ACTION.MUTE,
-  GROUP_POINTER_ACTION.SELECT,
-]);
-
-export const DEFAULT_GROUP_POINTER_BINDINGS = Object.freeze({
-  [GROUP_POINTER_ACTION.BYPASS]: Object.freeze({ modifier: GROUP_POINTER_MODIFIER.CONTROL, button: GROUP_POINTER_BUTTON.LEFT }),
-  [GROUP_POINTER_ACTION.MUTE]: Object.freeze({ modifier: GROUP_POINTER_MODIFIER.ALT, button: GROUP_POINTER_BUTTON.LEFT }),
-  [GROUP_POINTER_ACTION.SELECT]: Object.freeze({ modifier: GROUP_POINTER_MODIFIER.SHIFT, button: GROUP_POINTER_BUTTON.LEFT }),
-});
-
-const ACTIVE_MODIFIERS = Object.freeze([
-  GROUP_POINTER_MODIFIER.CONTROL,
-  GROUP_POINTER_MODIFIER.ALT,
-  GROUP_POINTER_MODIFIER.SHIFT,
-]);
-const ALL_MODIFIERS = Object.freeze([...ACTIVE_MODIFIERS, GROUP_POINTER_MODIFIER.NONE, GROUP_POINTER_MODIFIER.DISABLED]);
-const ALL_BUTTONS = Object.freeze(Object.values(GROUP_POINTER_BUTTON));
-const BUTTON_NUMBER = Object.freeze({
-  [GROUP_POINTER_BUTTON.LEFT]: 0,
-  [GROUP_POINTER_BUTTON.MIDDLE]: 1,
-  [GROUP_POINTER_BUTTON.RIGHT]: 2,
-});
-
-function cloneBinding(binding) {
-  return binding ? { modifier: binding.modifier, button: binding.button } : null;
+const defaults=()=>({...DEFAULT_GROUP_POINTER_BINDINGS});
+export function normalizeGroupPointerBindings(candidate){
+ const raw=candidate?.bindings??candidate??{};
+ return Object.fromEntries(CONFIGURABLE_GESTURES.map(k=>[k,CLICK_ACTIONS.includes(raw[k])?raw[k]:DEFAULT_GROUP_POINTER_BINDINGS[k]]));
 }
-
-function cloneDefaults() {
-  return Object.fromEntries(GROUP_POINTER_ACTIONS.map((action) => [action, cloneBinding(DEFAULT_GROUP_POINTER_BINDINGS[action])]));
+export function migrateGroupPointerBindings(candidate){
+ if(candidate==null)return {bindings:defaults(),issues:[]};
+ const raw=candidate.bindings??candidate;
+ if(candidate.version===3)return {bindings:normalizeGroupPointerBindings(raw),issues:Array.isArray(candidate.issues)?candidate.issues.map(String):[]};
+ // Recognize both historic action->modifier/button and modifier->action maps.
+ let legacy;
+ if(["control","alt","shift","none"].some(k=>typeof raw[k]==="string")){
+   legacy=Object.fromEntries(Object.keys(LEGACY_DEFAULT).map(action=>{
+     const key=["none","control","alt","shift"].find(k=>raw[k]===action);
+     return [action,{modifier:key??"disabled",button:"left"}];
+   }));
+ }else if(raw&&typeof raw==="object"&&!Array.isArray(raw)&&Object.keys(LEGACY_DEFAULT).some(k=>Object.hasOwn(raw,k))){
+   legacy=Object.fromEntries(Object.entries(LEGACY_DEFAULT).map(([k,v])=>[k,Object.hasOwn(raw,k)?raw[k]:v]));
+ }else return {bindings:defaults(),issues:["unrecognized-legacy-config"]};
+ const untouched=Object.keys(LEGACY_DEFAULT).every(k=>legacy[k]?.modifier===LEGACY_DEFAULT[k].modifier&&legacy[k]?.button===LEGACY_DEFAULT[k].button);
+ if(untouched)return {bindings:defaults(),issues:[]};
+ const bindings={none:A.DISABLED,control:A.DISABLED,alt:A.DISABLED},issues=[];
+ for(const action of Object.keys(LEGACY_DEFAULT)){
+   const b=legacy[action];
+   if(b?.modifier==="disabled")continue;
+   if(action===A.SELECT&&b?.modifier==="shift"&&b?.button==="left")continue;
+   if(!b||b.button!=="left"||!CONFIGURABLE_GESTURES.includes(b.modifier)||action===A.SELECT){
+     issues.push(action);continue;
+   }
+   if(bindings[b.modifier]!==A.DISABLED){issues.push(action);continue;}
+   bindings[b.modifier]=action;
+ }
+ return {bindings,issues};
 }
-
-function normalizeGesture(candidate) {
-  if (!candidate || typeof candidate !== "object") return null;
-  const modifier = String(candidate.modifier || "");
-  const button = String(candidate.button || "");
-  if (!ALL_MODIFIERS.includes(modifier) || !ALL_BUTTONS.includes(button)) return null;
-  return { modifier, button };
+function save(config,storage){
+ storage?.setItem?.(GROUP_POINTER_BINDINGS_KEY,JSON.stringify({version:3,bindings:normalizeGroupPointerBindings(config.bindings),issues:config.issues??[]}));
+ return config;
 }
-
-function migrateLegacyModifierMap(candidate) {
-  if (!candidate || typeof candidate !== "object") return null;
-  const looksLegacy = ACTIVE_MODIFIERS.some((modifier) => typeof candidate[modifier] === "string");
-  if (!looksLegacy) return null;
-  const migrated = cloneDefaults();
-  for (const action of GROUP_POINTER_ACTIONS) {
-    const modifier = ACTIVE_MODIFIERS.find((item) => candidate[item] === action);
-    migrated[action] = modifier
-      ? { modifier, button: GROUP_POINTER_BUTTON.LEFT }
-      : { modifier: GROUP_POINTER_MODIFIER.DISABLED, button: GROUP_POINTER_BUTTON.LEFT };
-  }
-  return migrated;
+export function readGroupPointerConfig(storage=globalThis.localStorage){
+ let raw=null;
+ try{raw=storage?.getItem?.(GROUP_POINTER_BINDINGS_KEY);}catch{return {bindings:defaults(),issues:["storage-unavailable"]};}
+ if(!raw)return {bindings:defaults(),issues:[]};
+ let parsed;
+ try{parsed=JSON.parse(raw);}catch{}
+ const config=parsed===undefined?{bindings:defaults(),issues:["invalid-legacy-config"]}:migrateGroupPointerBindings(parsed);
+ if(parsed?.version!==3){
+   try{
+     // Never overwrite the previous user's exact preferences without retaining them.
+     if(storage.getItem(GROUP_POINTER_BINDINGS_BACKUP_KEY)==null)storage.setItem(GROUP_POINTER_BINDINGS_BACKUP_KEY,raw);
+     save(config,storage);
+   }catch{config.issues=[...config.issues,"storage-unavailable"];}
+ }
+ return config;
 }
-
-export function groupPointerGestureSignature(binding) {
-  const value = normalizeGesture(binding);
-  if (!value || value.modifier === GROUP_POINTER_MODIFIER.DISABLED) return "";
-  return `${value.modifier}|${value.button}`;
+export const readGroupPointerBindings=storage=>readGroupPointerConfig(storage).bindings;
+export function setGroupPointerBinding(gesture,action,storage=globalThis.localStorage){
+ const config=readGroupPointerConfig(storage);
+ if(!CONFIGURABLE_GESTURES.includes(gesture)||!CLICK_ACTIONS.includes(action))return config.bindings;
+ config.bindings[gesture]=action;save(config,storage);return config.bindings;
 }
-
-export function normalizeGroupPointerBindings(candidate) {
-  const source = candidate?.bindings && typeof candidate.bindings === "object" ? candidate.bindings : candidate;
-  const migrated = migrateLegacyModifierMap(source);
-  const raw = migrated || (source && typeof source === "object" ? source : {});
-  const normalized = cloneDefaults();
-  const seen = new Set();
-
-  for (const action of GROUP_POINTER_ACTIONS) {
-    const supplied = Object.prototype.hasOwnProperty.call(raw, action) ? normalizeGesture(raw[action]) : null;
-    const gesture = supplied || cloneBinding(DEFAULT_GROUP_POINTER_BINDINGS[action]);
-    const signature = groupPointerGestureSignature(gesture);
-    if (signature && seen.has(signature)) {
-      normalized[action] = { modifier: GROUP_POINTER_MODIFIER.DISABLED, button: gesture.button };
-      continue;
-    }
-    normalized[action] = gesture;
-    if (signature) seen.add(signature);
-  }
-  return normalized;
+export function resetGroupPointerBindings(storage=globalThis.localStorage){
+ // Preserve migration backup; reset only group pointer settings.
+ readGroupPointerConfig(storage);
+ const config={bindings:defaults(),issues:[]};save(config,storage);return config.bindings;
 }
-
-export function readGroupPointerBindings(storage = globalThis.localStorage) {
-  let parsed = null;
-  try { parsed = JSON.parse(storage?.getItem?.(GROUP_POINTER_BINDINGS_KEY) || ""); } catch { /* defaults */ }
-  return normalizeGroupPointerBindings(parsed);
+export function pointerModifierFromEvent(event){
+ const active=[event?.ctrlKey||event?.metaKey?"control":null,event?.altKey?"alt":null,event?.shiftKey?"shift":null].filter(Boolean);
+ return active.length===0?"none":active.length===1?active[0]:null;
 }
-
-export function writeGroupPointerBindings(bindings, storage = globalThis.localStorage) {
-  const normalized = normalizeGroupPointerBindings(bindings);
-  storage?.setItem?.(GROUP_POINTER_BINDINGS_KEY, JSON.stringify({
-    version: GROUP_POINTER_BINDINGS_VERSION,
-    bindings: normalized,
-  }));
-  return normalized;
-}
-
-export function resetGroupPointerBindings(storage = globalThis.localStorage) {
-  return writeGroupPointerBindings(DEFAULT_GROUP_POINTER_BINDINGS, storage);
-}
-
-export function findGroupPointerBindingConflict(action, candidate, bindings) {
-  const signature = groupPointerGestureSignature(candidate);
-  if (!signature) return null;
-  const current = normalizeGroupPointerBindings(bindings);
-  return GROUP_POINTER_ACTIONS.find((otherAction) => (
-    otherAction !== action && groupPointerGestureSignature(current[otherAction]) === signature
-  )) || null;
-}
-
-export function setGroupPointerBinding(action, nextBinding, storage = globalThis.localStorage, { clearConflict = false } = {}) {
-  if (!GROUP_POINTER_ACTIONS.includes(action)) return readGroupPointerBindings(storage);
-  const current = readGroupPointerBindings(storage);
-  const normalized = normalizeGesture(nextBinding);
-  if (!normalized) return current;
-  const conflict = findGroupPointerBindingConflict(action, normalized, current);
-  if (conflict && !clearConflict) return current;
-  if (conflict) {
-    current[conflict] = {
-      ...current[conflict],
-      modifier: GROUP_POINTER_MODIFIER.DISABLED,
-    };
-  }
-  current[action] = normalized;
-  return writeGroupPointerBindings(current, storage);
-}
-
-function pointerModifierFromEvent(event) {
-  const hasControl = Boolean(event?.ctrlKey || event?.metaKey);
-  const active = [
-    hasControl ? GROUP_POINTER_MODIFIER.CONTROL : null,
-    event?.altKey ? GROUP_POINTER_MODIFIER.ALT : null,
-    event?.shiftKey ? GROUP_POINTER_MODIFIER.SHIFT : null,
-  ].filter(Boolean);
-  if (active.length === 0) return GROUP_POINTER_MODIFIER.NONE;
-  if (active.length > 1) return null;
-  return active[0];
-}
-
-function pointerButtonFromEvent(event) {
-  const numeric = Number(event?.button);
-  return ALL_BUTTONS.find((button) => BUTTON_NUMBER[button] === numeric) || null;
-}
-
-export function resolveGroupPointerAction(event, bindings = DEFAULT_GROUP_POINTER_BINDINGS) {
-  if (!event) return null;
-  const modifier = pointerModifierFromEvent(event);
-  const button = pointerButtonFromEvent(event);
-  if (!button || modifier === null) return null;
-  const resolved = normalizeGroupPointerBindings(bindings);
-  return GROUP_POINTER_ACTIONS.find((action) => {
-    const binding = resolved[action];
-    return binding.modifier !== GROUP_POINTER_MODIFIER.DISABLED
-      && binding.modifier === modifier
-      && binding.button === button;
-  }) || null;
-}
-
-// Backward-compatible adapter for the former modifier -> action UI. New code
-// should use setGroupPointerBinding(action, { modifier, button }).
-export function swapGroupPointerBinding(bindings, modifier, nextAction) {
-  const current = normalizeGroupPointerBindings(bindings);
-  if (!ACTIVE_MODIFIERS.includes(modifier)) return current;
-  if (nextAction === GROUP_POINTER_ACTION.DISABLED) {
-    const existing = GROUP_POINTER_ACTIONS.find((action) => current[action].modifier === modifier && current[action].button === GROUP_POINTER_BUTTON.LEFT);
-    if (existing) current[existing] = { ...current[existing], modifier: GROUP_POINTER_MODIFIER.DISABLED };
-    return current;
-  }
-  if (!GROUP_POINTER_ACTIONS.includes(nextAction)) return current;
-  const previousAction = GROUP_POINTER_ACTIONS.find((action) => current[action].modifier === modifier && current[action].button === GROUP_POINTER_BUTTON.LEFT);
-  const previousModifier = current[nextAction].modifier;
-  current[nextAction] = { modifier, button: GROUP_POINTER_BUTTON.LEFT };
-  if (previousAction && previousAction !== nextAction) {
-    current[previousAction] = {
-      modifier: previousModifier === GROUP_POINTER_MODIFIER.NONE ? GROUP_POINTER_MODIFIER.NONE : previousModifier,
-      button: GROUP_POINTER_BUTTON.LEFT,
-    };
-  }
-  return normalizeGroupPointerBindings(current);
+export function resolveGroupPointerAction(event,bindings=DEFAULT_GROUP_POINTER_BINDINGS){
+ if(!event||event.button!==0)return null;
+ const modifier=pointerModifierFromEvent(event);
+ if(modifier==="shift")return A.SELECT;
+ if(!modifier)return null;
+ const action=normalizeGroupPointerBindings(bindings)[modifier];
+ return action===A.DISABLED?null:action;
 }

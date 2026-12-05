@@ -96,7 +96,7 @@ try{
   await check("single A via real button",state.ids.A,["3"],{"3":["62"]});
   await check("cross-group B via real button",state.ids.B,["5"],{"5":["67"]});
   // Use real pointer selection, as in the existing T-021 regression.
-  await header(state.ids.A).click();
+  await header(state.ids.A).click({modifiers:["Shift"]});
   await header(state.ids.C).click({modifiers:["Shift"]});
   assert.deepEqual((await selected()).groups,[state.ids.A,state.ids.C].sort());
   await check("multi A+C via selected group's button",state.ids.A,["3","8"],{"3":["62"],"8":["393"]});

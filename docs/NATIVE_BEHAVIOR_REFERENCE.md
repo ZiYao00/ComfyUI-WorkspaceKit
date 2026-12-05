@@ -17,6 +17,50 @@ verbatim minified source, so single letters are minifier-renamed locals.
 > package's frontend version changes, re-verify anything you depend on before
 > trusting it. Record the new version alongside the old rather than overwriting.
 
+## Verified supplement — 2026-12-05, G4 virtual plan node lifecycle
+
+- Frontend 1.59.6: `registerCustomNodes` registers the frontend-only LiteGraph
+  class; `beforeRegisterVueAppNodeDefs` sets the bilingual display name for
+  native search. `isVirtualNode=true` excludes the node from graphToPrompt
+  execution. Native `addDOMWidget` handles layout/zoom/cleanup.
+  Source: [app.ts](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/scripts/app.ts),
+  [domWidget.ts](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/scripts/domWidget.ts).
+- Native search can leave a ghost placement until a real canvas click after
+  the search dialog closes. Nodes2 programmatic fixture positioning requires
+  DOM bounds settlement before creating groups.
+- Actual Nodes2 history regression: native Undo/Redo recreated the graph node,
+  but reused the visible widget with the old owner, detached graph and invalid
+  scope. The plan's widget is nonserialized, so a fresh unique widget name per
+  instance forces remount; repeated Save/F5/Undo/Redo and Start passed. Do not
+  weaken ownership checks or make the widget name part of saved configuration.
+- Node.configure is also invoked for clipboard operations. Only root graph
+  configure owns the group restoration flag; per-node marker migration does
+  not set it. Copy/paste and legacy official group-save regression passed.
+
+## Verified supplement — 2026-12-05, G3 coexistence and conversion
+
+Target frontend 1.59.6: native groups remain owned by LGraph; use graph.add/remove and group recomputeInsideNodes, and canvas.selectedItems / selectItems for native selection. Native group serialization covers native identity, title, geometry, color and flags; WK-specific style and execution ownership remain in WK metadata. Native ID allocation remains native. Reference: [LGraph](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/lib/litegraph/src/LGraph.ts), [LGraphGroup](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/lib/litegraph/src/LGraphGroup.ts), [LGraphCanvas](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/lib/litegraph/src/LGraphCanvas.ts).
+
+Live tests confirm mixed serialization and official Undo/Redo, scoped conversion, both-direction rollback and stable WK logical IDs (native IDs may be newly allocated). The legacy representation marker is derived, not an exclusive mode. Canonical extra.xzgGroups, including an empty map, wins over the old marker. Active WK execution ownership and pinned native groups require release before conversion; historical execution snapshots are restored only when compatible with current node modes. See TESTING G3 for evidence and limitations.
+
+## Verified supplement — 2026-12-05, G0–G2 shortcuts and virtual node capability
+
+- Frontend 1.59.6 exposes command execution through extensionManager.command.
+  `Comfy.Graph.GroupSelectedNodes` creates the official group. The installed
+  extensionManager did not expose a public keybinding manager in the probe.
+  WK uses an exact enabled-runtime capture of original Ctrl+G, not persisted
+  official binding mutation. With WK JS blocked in a disposable browser,
+  original native Ctrl+G worked; with WK active, WK Ctrl+G and official
+  Ctrl+Shift+G each created their own kind, one per press. Held-key repetition
+  suppressed. Editable and settings input contexts are excluded.
+- Native group ID survived native graph serialization/reload on 1.59.6.
+  A minimal frontend-only LiteGraph node with isVirtualNode=true and a
+  properties config registered, serialized and reloaded; graphToPrompt
+  excluded it from the execution payload. G4 can use this verified native
+  capability; node lifecycle, reference identity and plan runtime still
+  require implementation and acceptance.
+- See TESTING G0–G2 for actual runtime, gesture and small-zoom hit checks.
+
 ## Verified supplement — 2026-12-05, P3 native job identity and scheduler
 
 - Frontend v1.59.6 `src/scripts/app.ts` queuePrompt passes its supplied

@@ -57,8 +57,8 @@ try{
   const run=await page.evaluate(async gid=>{
     const wk=window.Workspace2CanvasGroups;
     window.app.graph.getNodeById(1).widgets.find(w=>w.name==="control_after_generate").value="fixed";
-    wk.openExecutionPlan();
-    return wk._executionPlanPanel.controller.start({steps:[{groupIds:[gid],repeat:2,seedPolicy:"increment"}]});
+
+    return wk._groupPlanRuntime.controller.start({steps:[{groupIds:[gid],repeat:2,seedPolicy:"increment"}]});
   },rg.gid);
   assert.equal(run.status,"completed",JSON.stringify(run));assert.equal(run.done,2);
   assert.deepEqual(targetsPosted,[["3"],["3"]]);
@@ -78,8 +78,8 @@ try{
  const lg=await prepare(page);
  assert.ok(lg.extensions.some(name=>["GroupExecutor","GroupExecutorQueueManager","GroupExecutorUI","GroupExecutorSender"].includes(name)),"actual LG did not register");
  const rejected=await page.evaluate(async gid=>{
-    const wk=window.Workspace2CanvasGroups;wk.openExecutionPlan();
-    return wk._executionPlanPanel.controller.start({steps:[{groupIds:[gid],repeat:2}]});
+    const wk=window.Workspace2CanvasGroups;
+    return wk._groupPlanRuntime.controller.start({steps:[{groupIds:[gid],repeat:2}]});
   },lg.gid);
   assert.equal(rejected.status,"failed",JSON.stringify(rejected));
   assert.equal(rejected.error,"legacy-conflict");

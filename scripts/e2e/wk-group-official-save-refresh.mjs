@@ -54,9 +54,11 @@ async function openFixture() {
   await workflowsTab.waitFor({ state: "visible", timeout: 20_000 });
   await workflowsTab.click();
   const folder = page.locator('[data-workspace2-item-path="__WK_TEST__"]');
-  if (await folder.count()) {
+  await folder.waitFor({ state: "visible", timeout: 20_000 });
+  {
     const disclosure = folder.locator(".workspace2-disclosure");
-    if (await disclosure.count() && !(await disclosure.evaluate(el => el.classList.contains("is-open")))) {
+    await disclosure.waitFor({ state: "visible", timeout: 10_000 });
+    if ( !(await disclosure.evaluate(el => el.classList.contains("is-open")))) {
       await disclosure.click();
     }
   }

@@ -17,6 +17,137 @@ verbatim minified source, so single letters are minifier-renamed locals.
 > package's frontend version changes, re-verify anything you depend on before
 > trusting it. Record the new version alongside the old rather than overwriting.
 
+## Verified supplement — 2026-12-05, P3 native job identity and scheduler
+
+- Frontend v1.59.6 `src/scripts/app.ts` queuePrompt passes its supplied
+  queueNodeIds array into `api.queuePrompt` partialExecutionTargets;
+  actual PC1 probe observed the identical object, even with two concurrent
+  identical-target requests processed out of submission order. Native
+  app.queuePrompt returns boolean; API response owns prompt_id. The scoped
+  WK observer reads the exact owned response, forwards foreign calls and
+  restores its temporary wrapper; it is not a permanent global hook.
+  Unknown wrapper/runtime changes require fresh compatibility evidence.
+- Frontend v1.59.6 `src/scripts/api.ts` queuePrompt returns parsed response
+  and serializes partial_execution_targets. Core 0.46.0
+  `GET /api/jobs/{id}` exposes actual status and execution timing; its
+  targeted `POST /api/jobs/{id}/cancel` returns cancellation acceptance.
+  P3 verifies terminal success before sequential submission and preserves
+  foreign queue entries. Removed pending jobs can return 404, while a running
+  interrupted job was observed as cancelled. Never infer success/cancel from
+  global queue emptiness.
+- Native numeric control on this actual build: PrimitiveInt fixed 71/71,
+  increment 71/72 and randomize changed between two partial submissions.
+  `src/core/graph/widgets/valueControlWidgets.ts` before/afterQueued
+  implementation is version-sensitive. P3 native policy preserves native
+  hooks; explicit integer policy updates only the owned serialized payload
+  plus validated workflow widget snapshot, leaving live widgets unmodified
+  by the explicit override. Actual image samplers and explicit subgraph
+  seeds remain outside P3 CPU proof.
+- Actual workflow switch during delay halts the old plan; graph/workflow/group
+  identity plus output-target checks protect subsequent submissions. See
+  [TESTING.md](TESTING.md) P3 for measured 100 real jobs, pending/running
+  targeted cancellation, native control and third-party compatibility.
+
+## Verified supplement — 2026-12-05, P2 shared geometry and paint
+
+- Target Frontend 1.59.6 native graph lookup `getNodeById(stringId)` resolves
+  root numeric IDs as tested by the P1 arithmetic button regression.
+  Use member-ID lookup for output resolution; retain the portable scan for
+  graph implementations without the lookup.
+- The same `nodeVisualBounds` and native centre-point containment rule
+  drive both the shared geometry observations and explicit gesture commits.
+  Graph identity/version/count are useful hints but cannot be relied on
+  alone for extension-driven geometry changes. Retain bounded observation
+  (160 ms) to detect direct position mutation, replacement, and visual
+  bounds changes; real A -> B transfer and deletion passed in Legacy and
+  Nodes 2.0. No new prototype hooks, private layout-store dependency,
+  spatial index dependency, or periodic group serialization.
+- Geometry and paint caches are transient derivations, never another
+  workflow persistence authority. Keep real pointer/viewport hit checks
+  each frame, even while paint is skipped; active animations still update.
+  Static unchanged member/style recalculation count fell to zero in the
+  measured idle/hover cases. See [TESTING.md](TESTING.md) for exact measurements
+  and limits. Native disk Save/F5 and official history/conversion regressed
+  successfully on the tested version.
+
+## Verified supplement — 2026-12-05, P1 native group execution
+
+- [SubgraphNode.ts v1.59.6](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/lib/litegraph/src/subgraph/SubgraphNode.ts):
+  SubgraphNode isVirtualNode is true while isSubgraphNode() is also true.
+  Resolve native subgraph descendants before filtering ordinary virtual
+  leaves; use instance-path execution IDs, not local IDs or graph UUIDs.
+  Real subgraph target 9:8 submitted and produced 393; shared definitions
+  may have distinct execution paths per instance.
+- [useCoreCommands.ts v1.59.6](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/composables/useCoreCommands.ts)
+  and [extensionTypes.ts v1.59.6](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/types/extensionTypes.ts):
+  the native selected-output command resolves targets then calls native
+  app.queuePrompt with queueNodeIds. Actual 8190 supports the command
+  capability and preserves node/group selection with direct target options.
+  The native app queue return boolean is not a job ID; its busy early false
+  may mean an item is already added to the queue. P1 never retries or
+  infers a prompt ID. Production identity correlation is P3 scope.
+- The PC1 installed LG GroupExecutor web/queue_utils.js:73-89 discards
+  api.queuePrompt's third argument, confirmed by local source inspection.
+  Actual LG registration names: GroupExecutor, GroupExecutorQueueManager,
+  GroupExecutorUI, GroupExecutorSender. Exact guard prevented all submission
+  while loaded. Actual rgthree app/API wrappers forwarded native targets
+  in 8191 compatibility test. The app.extensions compatibility accessor is
+  used only for the read-only legacy conflict guard; no global override.
+- Known native frontend issue at this version: converting connected
+  ComfyMathExpression Autogrow node into native subgraph emits
+  NullGraphError in autogrowInputDisconnected -> ComfyNode.getInputLink.
+  Reproduced with 157 WK modules suppressed and manager absent in a
+  browser-only control; not a WK group execution regression.
+  A valid subgraph with external formula dependency passed without errors.
+  Do not repair Core/Frontend inside WK or generalize beyond this version.
+
+See [TESTING.md](TESTING.md) P1 entry and local validation reports.
+
+## Verified supplement — 2026-12-05, Core 0.46.0 / Frontend 1.59.6
+
+**Scope:** WK Groups V2 P0, CPU arithmetic only, current WorkspaceKit 0.2.6
+(baseline 163e05f). Runtime system_stats verified the versions and CPU device.
+Existing test package Junctions were preserved; only user/input/output/temp
+arguments pointed to a new physical validation directory. No production service
+was started and no dependencies were changed.
+
+- [Frontend app.ts v1.59.6](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/scripts/app.ts):
+  app.queuePrompt accepts {queueNodeIds} as its third argument and retains
+  native queue/widget lifecycle. The real browser test submitted explicit
+  single and multiple output IDs, and the HTTP response contained a prompt_id.
+  app.queuePrompt returned true (boolean), not that ID. The promptQueueing and
+  promptQueued events expose requestId, but not prompt_id. Browser test response
+  observation is **test instrumentation**, not a proven production correlation
+  adapter; do not infer ownership from a globally empty queue or first event.
+- [Frontend api.ts v1.59.6](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.59.6/src/scripts/api.ts):
+  api.queuePrompt forwards partialExecutionTargets as partial_execution_targets
+  and returns the backend response. Prefer native app lifecycle for P1; a
+  scheduler's request-to-prompt identity bridge remains a separate acceptance gate.
+- [Core server.py v0.46.0](https://github.com/Comfy-Org/ComfyUI/blob/v0.46.0/server.py):
+  partial_execution_targets restricts output targets while preserving dependencies.
+  In a real numeric graph, A-only and B with cross-group dependency produced
+  precisely their requested outputs; union A+C did not execute B. Identical
+  A+C parameters reused all six required nodes from cache and still returned
+  both outputs; a changed integer invalidated the corresponding chain.
+- Targeted cancellation: GET /api/jobs/{job_id} and POST /api/jobs/{job_id}/cancel
+  are available in the target runtime. In a real 1,800-node arithmetic load,
+  the designated pending job was removed, the designated running job was
+  interrupted, and a third queued job completed with value 155. Unknown and
+  terminal job cancellation returned false. Do not use global interrupt for
+  routine scheduler cancellation.
+- WebSocket prompt_id-specific success/error/cached events and /history/{id}
+  were observed for real jobs. A divide-by-zero error did not prevent a later
+  independent job from succeeding. Numerical parameter mutation proved cache
+  invalidation, not every Seed/Control After Generate widget behavior.
+- Current WK 0.2.6 single-group entry, without optional rgthree, correctly
+  selected a native output node and returned the expected result. The existing
+  frontend is not replaced by this P0. Subgraph execution IDs, optional wrapper
+  conflicts, production request identity and full widget lifecycle remain to
+  be verified before claiming the corresponding upgrades.
+
+Evidence and repeatable commands: see 2026-12-05 entry in [TESTING.md](TESTING.md).
+These observations do not establish compatibility with other Core/Frontend versions.
+
 ## Verified supplement — 2026-10-08, ComfyUI 0.38.0 / Frontend 1.53.10
 
 **Scope:** Canvas Groups workflow metadata lifecycle and dirty/undo/save integration.

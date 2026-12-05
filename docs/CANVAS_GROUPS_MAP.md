@@ -182,20 +182,28 @@ multi-item drag can start.
 `_ensureRefs(el)` caches per-group child element lookups.
 
 **`updatePositions()` (L678) is the hottest and most consequential function.**
-Each frame, for every group it recomputes from `ds.scale`: box left/top/width/
-height, `headerHeight = Math.max(21 * scale, fs * 1.8)`, header padding, title
-font size, action button size (`headerHeight * 0.78`) and icon size
-(`buttonSize * 0.72`), and the border hit-strip offsets. It also calls
-`syncNodeMembership()` every 10 frames and `updateGroupStyle()` every frame.
-**Anything that must follow zoom belongs in this loop.**
+Groups V2 P2 retains the rAF loop but separates observation from paint.
+`_syncMembershipIndex()` uses `canvas-groups/group-membership-index.js`: one
+shared visual-geometry measurement per observation (graph identity/version/
+count hints plus 160 ms fallback), dirty affected groups only, batched
+canonical persistence. A gesture commit still reconciles fresh final bounds;
+queue submission forces a current observation. No persisted geometry index.
+
+`canvas-groups/group-paint-state.js` builds an element-local paint key from
+bounds, viewport, selection, hover, mode/theme, style, rename ref, and target
+availability. An unchanged static frame skips DOM layout/style writes;
+animated frames still run. `_ensureRefs` caches static child DOM references,
+invalidated on rename/rebuild. Scale math and hit semantics are unchanged.
+**Anything that follows zoom must be included in the paint invalidation key.**
 
 It also owns two things that are per-frame for a different reason — they depend on
 the pointer's position relative to a frame, and the graph can move under a
 stationary pointer: the hit-region pass-through (T-041) and the action icons'
 visibility (T-038). The pointer is converted to canvas space **once** before the
 group loop, not per group. Because this runs every frame, be careful what you call
-from inside it: T-039's `_getGroupOutputNodes()` scans every graph node, so it is
-called only while a frame's icons are actually visible.
+from inside it: T-039's `_getGroupOutputNodes()` resolves current targets
+only while icons are visible, using native member-ID lookup where available.
+It does not traverse every root node on the target runtime.
 
 `updateGroupStyle()`'s animation cases live at L790–917 (see below).
 
@@ -243,6 +251,54 @@ Header buttons carry `data-group-action` (`rename`, `queue`) or
 `data-group-mode` (`bypass`, `mute`); all glyphs share
 `class="xzg-group-action-icon"` so `updatePositions()` can scale them uniformly
 (asserted by `scripts/test-canvas-group-action-icons.mjs`).
+
+### Native group execution (Groups V2 P1)
+
+`canvas-groups/group-execution.js` owns execution-target resolution and the
+version-aware queue adapter. The canvas group manager supplies its current
+membership map (the existing graph.extra.xzgGroups persistence contract is
+unchanged). A root WK frame includes direct members and smaller frames fully
+contained within it, not partially overlapping frames. Native subgraphs
+expand to leaf output IDs with instance paths; never/bypass and ordinary
+virtual leaves are excluded. Deduplicate exact paths across selected groups.
+Core owns upstream dependencies, cache, and validation.
+
+Clicking a selected WK frame's queue button when multiple frames are selected
+submits their union as one native prompt; an unselected frame remains single.
+The hover availability and tooltip reflect that same action. Do not mutate
+canvas selection/node modes or trim prompt.output for submission. The adapter
+uses native queuePrompt options, checks native command capability and the
+known installed LG extension names (unsafe legacy wrapper), and refuses
+empty targets and known busy state. Native boolean success is not a prompt ID;
+never retry an unconfirmed submission. See versioned native behavior and testing logs.
+
+### Execution plans (Groups V2 P3)
+
+The original group queue action remains a one-shot P1 submission. The native
+canvas menu and command `WorkspaceKit.CanvasGroups.ExecutionPlan` open the
+modeless `group-scheduler-panel.js` browser-session editor. A plan is a
+snapshot of enabled group IDs (including union steps), step repeats/delay,
+seed policy and whole-plan loops. Drafts and active job state are session-only;
+no workflow persistence change or auto-resume after refresh.
+
+`group-scheduler.js` owns the sequence state machine. One owned submission
+at a time; only the exact job's terminal completed status advances it.
+`group-scheduler-native.js` scopes its temporary native API observer to
+the exact queueNodeIds array passed through app.queuePrompt (verified
+Frontend 1.59.6). Do not infer ownership from equal target contents or
+queue order. Foreign requests pass through; restore the observer on exit.
+Prompt-specific WebSocket wakeups plus /api/jobs/{id} recover status.
+Stop sends only /api/jobs/{id}/cancel, never global interrupt. Unconfirmed
+submissions/status stop without automatic retry.
+
+The controller checks root graph, active workflow, group references and
+output IDs before submission, forcing fresh P2 membership observation.
+`group-scheduler-seeds.js` defaults to native control; explicit fixed,
+increment and randomize operate on the owned prompt's verified root
+integer controls and matching serialized workflow metadata only.
+Do not mutate live widgets to implement the explicit override, or assume
+all seed families/subgraph paths have the same mapping. Unsupported
+explicit mappings fail visibly. Native policy remains available.
 
 **All five icons are hidden until the pointer enters the frame (T-038).** The
 trigger is the whole frame, not the title bar, so it **cannot be a CSS `:hover`**

@@ -4,7 +4,12 @@
  */
 
 import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+import { createGroupExecutionPlanPanel } from "./canvas-groups/group-scheduler-panel.js?v=20261205_p3";
 import { t } from "./core/i18n.js";
+import { resolveGroupExecutionTargets, resolveGroupQueueSelection, submitGroupExecutionTargets } from "./canvas-groups/group-execution.js?v=20261205_groups_p2_r1";
+import { GroupMembershipIndex, reconcileMemberIds } from "./canvas-groups/group-membership-index.js?v=20261205_p2";
+import { groupPaintKey, samePaintKey, isAnimatedGroup } from "./canvas-groups/group-paint-state.js?v=20261205_p2";
 import { ensureWorkspaceKitDialogStyles } from "./core/dialog_styles.js";
 import { GROUP_POINTER_ACTION, readGroupPointerBindings, resolveGroupPointerAction } from "./canvas-groups/pointer-actions.js?v=20260830_unified_input_bindings_r1";
 import { buildMultiGroupDragPlan, hasNodePosition } from "./canvas-groups/multi-drag-plan.js?v=20260804_joint_drag_r1";
@@ -348,6 +353,8 @@ const Workspace2CanvasGroups = {
     // bounds and members must move as one transaction, otherwise the periodic
     // bounds scan can evict members between pointer events.
     _suspendMembershipSync: false,
+    _membershipIndex: new GroupMembershipIndex(),
+    _membershipBatch: null,
     overlay: null,
     noticeHandler: null,
     // T-041: last known pointer position, used once per frame to decide whether
@@ -549,10 +556,13 @@ const Workspace2CanvasGroups = {
         const c = app?.canvas?.canvas;
         if (!c || !this.overlay) return;
         const r = c.getBoundingClientRect();
+        const key = [r.left, r.top, r.width, r.height];
+        if (samePaintKey(this._overlayPositionKey, key)) return;
         this.overlay.style.left = r.left + 'px';
         this.overlay.style.top = r.top + 'px';
         this.overlay.style.width = r.width + 'px';
         this.overlay.style.height = r.height + 'px';
+        this._overlayPositionKey = key;
     },
 
     /* ── 快捷键 ── */
@@ -944,7 +954,12 @@ const Workspace2CanvasGroups = {
                 title: el.querySelector('.xzg-group-title-text'),
                 body: el.querySelector('.xzg-group-body'),
                 delBtn: el.querySelector('.xzg-delete-btn'),
-                rpath: el.querySelector('.xzg-resize-handle svg path')
+                rpath: el.querySelector('.xzg-resize-handle svg path'),
+                header: el.querySelector('.xzg-group-header'),
+                actions: el.querySelector('.xzg-group-header-actions'),
+                modeButtons: [...el.querySelectorAll('.xzg-group-mode-btn')],
+                resizeHandles: [...el.querySelectorAll('.xzg-resize-handle')],
+                borders: [...el.querySelectorAll('.xzg-border-left, .xzg-border-right')]
             };
         }
         return el._xzgRefs;
@@ -991,12 +1006,37 @@ const Workspace2CanvasGroups = {
             : null;
         const pointerHeld = Number(pointerClient?.buttons) > 0;
 
+        this._syncMembershipIndex();
         let hasCanvasAnimation = false;
         for (const [gid, g] of Object.entries(this.groups)) {
             const el = this.groupEls[gid];
             if (!el) continue;
             const b = g._previewBounds || g.bounds;
-            if (!b) { el.style.display = 'none'; continue; }
+            if (!b) { el.style.display = 'none'; el._wkPaintKey = null; continue; }
+            const paintRefs = this._ensureRefs(el);
+            const titleInput = el.querySelector('.xzg-group-title-input');
+            // Reevaluate the cheap geometric hover test every frame. A stationary
+            // pointer can enter/leave a frame while the user pans or zooms.
+            const iconsVisible = resolveActionIconVisibility({
+                pointerInside: isPointInsideBounds(b, pointerCanvasPoint),
+                isGesturing: pointerHeld && (gid === this.activeGroupId || this.selectedGroupIds.has(gid)),
+                isRenaming: Boolean(el.querySelector('.xzg-group-title-input')),
+            }) === ACTION_ICON_VISIBILITY.VISIBLE;
+            const resizeHandlesVisible = isPointInsideBounds(b, pointerCanvasPoint)
+                || (pointerHeld && (gid === this.activeGroupId || this.selectedGroupIds.has(gid)));
+            const queueOpacity = iconsVisible
+                ? resolveQueueIconOpacity(this._getGroupOutputNodes(g).length)
+                : null;
+            const queueTitle = iconsVisible ? t(resolveGroupQueueSelection(gid, this.selectedGroupIds).length > 1
+                ? 'groups.actionQueueSelected' : 'groups.actionQueue') : null;
+            const paintKey = groupPaintKey({
+                group: g, bounds: b, scale, ox, oy, selected: this.selectedGroupIds.has(gid),
+                iconsVisible, resizeVisible: resizeHandlesVisible, renameInput: titleInput,
+                queueOpacity, queueTitle, bypassColor: runtimeBypassColor(),
+                refs: paintRefs,
+            });
+            if (!isAnimatedGroup(g) && samePaintKey(el._wkPaintKey, paintKey)) continue;
+            el._wkPaintKey = paintKey;
             el.style.display = 'block';
             el.style.left = ((b.x + ox) * scale) + 'px';
             el.style.top = ((b.y + oy) * scale) + 'px';
@@ -1010,7 +1050,7 @@ const Workspace2CanvasGroups = {
             // T-038: the title bar is the group's closest analogue to a node's
             // background, and native replaces that colour for ignore only.
             const modeVisuals = groupModeVisuals(g);
-            const header = el.querySelector('.xzg-group-header');
+            const header = paintRefs.header;
             if (header) {
                 const padV = 2 * scale;
                 header.style.top = '0px';
@@ -1021,14 +1061,14 @@ const Workspace2CanvasGroups = {
                 header.style.paddingBottom = padV + 'px';
                 header.style.background = showTitle ? groupHeaderBackground(g, modeVisuals) : 'transparent';
             }
-            const body = el.querySelector('.xzg-group-body');
+            const body = paintRefs.body;
             if (body) {
                 body.style.top = headerHeight + 'px';
                 // Body fill is rendered by onDrawBackground, beneath nodes.
                 body.style.background = 'transparent';
             }
-            const span = el.querySelector('.xzg-group-title-text');
-            if (span) {
+            const span = paintRefs.title;
+            if (span && !titleInput) {
                 span.style.fontSize = fs + 'px';
                 // T-202 (2026-07-28): line-height must leave room for
                 // descenders (g/y/p/j). line-height:1 clipped them against the
@@ -1041,7 +1081,6 @@ const Workspace2CanvasGroups = {
             // T-036: an open rename box must follow zoom like the title it
             // replaced. It is created in startRename, outside this loop, so
             // without this it froze at whatever scale was active when it opened.
-            const titleInput = el.querySelector('.xzg-group-title-input');
             if (titleInput) {
                 const m = resolveRenameInputMetrics({ scale, fontSize: g.fontSize });
                 titleInput.style.fontSize = `${m.fontSize}px`;
@@ -1050,7 +1089,7 @@ const Workspace2CanvasGroups = {
                 titleInput.style.borderRadius = `${m.borderRadius}px`;
                 titleInput.style.color = g.titleColor || '#FFD700';
             }
-            const delBtn = el.querySelector('.xzg-delete-btn');
+            const delBtn = paintRefs.delBtn;
             if (delBtn) {
                 // Header controls are intentionally proportional to the
                 // title size, rather than clamped screen pixels. The DOM
@@ -1058,27 +1097,14 @@ const Workspace2CanvasGroups = {
                 delBtn.style.fontSize = `${headerHeight * 0.72}px`;
                 delBtn.style.marginLeft = `${headerHeight * 0.1}px`;
             }
-            const actions = el.querySelector('.xzg-group-header-actions');
+            const actions = paintRefs.actions;
             if (actions) {
                 actions.style.fontSize = `${headerHeight * 0.78}px`;
                 actions.style.gap = `${headerHeight * 0.07}px`;
                 actions.style.marginLeft = `${headerHeight * 0.12}px`;
             }
-            const modeButtons = el.querySelectorAll('.xzg-group-mode-btn');
-            // T-038: the five action icons appear while the pointer is anywhere
-            // inside this frame, not just on its title bar. That cannot be a CSS
-            // :hover — the frame's middle is `pointer-events:none` so nodes stay
-            // clickable, so it never receives a mouse event. Hence the geometric
-            // test, re-run every frame because the graph can move under a
-            // stationary pointer. `visibility` (not `display`) preserves the
-            // layout box so the title never jumps when the icons come and go.
-            const iconsVisible = resolveActionIconVisibility({
-                pointerInside: isPointInsideBounds(b, pointerCanvasPoint),
-                // A drag or resize routinely outruns the pointer past the frame
-                // edge; hiding the icons mid-gesture would make the bar flicker.
-                isGesturing: pointerHeld && (gid === this.activeGroupId || this.selectedGroupIds.has(gid)),
-                isRenaming: Boolean(el.querySelector('.xzg-group-title-input')),
-            }) === ACTION_ICON_VISIBILITY.VISIBLE;
+            const modeButtons = paintRefs.modeButtons;
+            // Geometric hover is evaluated before the paint gate.
             const iconVisibility = iconsVisible ? 'visible' : 'hidden';
             if (delBtn) delBtn.style.visibility = iconVisibility;
             // Resize affordances follow the same geometric hover rule as the
@@ -1087,20 +1113,11 @@ const Workspace2CanvasGroups = {
             // fail over the group body. Keep the handles visible throughout a
             // gesture, otherwise there would be no reliable target to finish
             // a resize after the pointer leaves a corner.
-            const resizeHandlesVisible = isPointInsideBounds(b, pointerCanvasPoint)
-                || (pointerHeld && (gid === this.activeGroupId || this.selectedGroupIds.has(gid)));
-            el.querySelectorAll('.xzg-resize-handle').forEach((handle) => {
+            paintRefs.resizeHandles.forEach((handle) => {
                 handle.style.opacity = resizeHandlesVisible ? '0.6' : '0';
                 handle.style.pointerEvents = resizeHandlesVisible ? 'auto' : 'none';
             });
-            // T-039: the execute icon dims when the group holds nothing that can
-            // produce an image, reusing the very count the click path already
-            // checks so a dim icon and its "no output nodes" notice cannot disagree.
-            // Only computed while the icons are actually visible: the probe scans
-            // every graph node per group, and this loop runs every frame.
-            const queueOpacity = iconsVisible
-                ? resolveQueueIconOpacity(this._getGroupOutputNodes(g).length)
-                : null;
+            // Queue availability is resolved before the paint gate.
             modeButtons.forEach(btn => {
                 // Use headerHeight rather than raw font size: controls stay
                 // inside the title bar for large custom fonts while still
@@ -1122,6 +1139,10 @@ const Workspace2CanvasGroups = {
                 btn.style.visibility = iconVisibility;
                 if (queueOpacity !== null && btn.dataset.groupAction === 'queue') {
                     btn.style.opacity = String(queueOpacity);
+                    if (btn.title !== queueTitle) {
+                        btn.title = queueTitle;
+                        btn.setAttribute('aria-label', queueTitle);
+                    }
                 }
                 // SVG has explicit dimensions so it tracks the same title
                 // metric as the DOM text at every canvas zoom level.
@@ -1134,19 +1155,9 @@ const Workspace2CanvasGroups = {
                 // 图标色与标题色同步。T-038 起状态由整框表达，图标不再有激活底色。
                 btn.style.color = g.titleColor || '#FFD700';
             });
-            ['xzg-border-left', 'xzg-border-right'].forEach(cls => {
-                const be = el.querySelector('.' + cls);
-                if (be) be.style.top = headerHeight + 'px';
-            });
+            paintRefs.borders.forEach(be => { be.style.top = headerHeight + 'px'; });
 
-            // 自动收纳/释放节点（降低频率：每10帧检测一次）
-            if (!this._suspendMembershipSync && (!el._xzgSyncFrame || el._xzgSyncFrame <= 0)) {
-                this.syncNodeMembership(g, b);
-                el._xzgSyncFrame = 10;
-            }
-            el._xzgSyncFrame--;
-
-            // 每帧同步样式 + 动画效果
+            // Dirty static groups and animated groups reach the paint path.
             this.updateGroupStyle(gid);
             if (g.bypassed) continue;
 
@@ -1535,6 +1546,33 @@ const Workspace2CanvasGroups = {
         return `${base}${index}`;
     },
 
+    /* Observe geometry once for all frames, then reconcile affected groups.
+       The low-frequency fallback catches in-place third-party geometry changes. */
+    _syncMembershipIndex(force = false) {
+        const graph = app?.graph;
+        if (this._suspendMembershipSync || !graph?._nodes) return;
+        if (!Object.keys(this.groups).length) {
+            if (this._membershipIndex.graph) this._membershipIndex.reset();
+            return;
+        }
+        const now = performance.now();
+        if (!this._membershipIndex.shouldObserve(graph, now, force)) return;
+        const { records, dirty } = this._membershipIndex.observe(graph, this.groups, n => this.nodeVisualBounds(n), now);
+        if (!dirty.length) return;
+        const batch = { records, changed: false };
+        this._membershipBatch = batch;
+        try {
+            for (const group of dirty) {
+                const bounds = group._previewBounds || group.bounds;
+                this.syncNodeMembership(group, bounds);
+                this._membershipIndex.remember(group, bounds);
+            }
+        } finally {
+            this._membershipBatch = null;
+        }
+        if (batch.changed) this.syncGroupsToExtra();
+    },
+
     /* ── 自动收纳/释放节点 ── */
     syncNodeMembership(group, bounds) {
         const graph = app?.graph;
@@ -1545,31 +1583,18 @@ const Workspace2CanvasGroups = {
         // T-037: 与原生一致——节点中心点落入编组即为成员（`containsCentre`），
         // 不再要求四边完全包含，也不再需要 20% 重叠防抖：中心点不会像面积比例
         // 那样在边缘抖动，保留防抖只会造成"拖出框仍黏着"。
-        const inBounds = new Set();
-
-        let changed = false;
-        graph._nodes.forEach(n => {
-            const nodeBounds = this.nodeVisualBounds(n);
-            if (!nodeBounds) return;
-            if (isNodeInsideGroup(bounds, nodeBounds)) {
-                inBounds.add(n.id);
-                if (!this._idInArray(group.nodeIds, n.id)) {
-                    group.nodeIds.push(n.id);
-                    changed = true;
-                }
-            }
-        });
-
-        // T-037: 中心点判定是确定性的，因此移除了原先两道保护——"成员归零就
-        // 清空"和"成员数骤降就跳过本轮"。它们本是为掩盖面积判定的抖动而加，
-        // 保留下来会让节点在真正离开编组后仍留在成员名单里。
-        const filtered = group.nodeIds.filter(nid => this._idInSet(inBounds, nid));
-        if (filtered.length !== group.nodeIds.length) {
-            group.nodeIds = filtered;
-            changed = true;
+        const inBounds = [];
+        const records = this._membershipBatch?.records;
+        for (const n of graph._nodes) {
+            const nodeBounds = records ? records.get(String(n.id))?.bounds : this.nodeVisualBounds(n);
+            if (!nodeBounds) continue;
+            if (isNodeInsideGroup(bounds, nodeBounds)) inBounds.push(n.id);
         }
-        if (changed) {
-            this.syncGroupsToExtra();
+        const result = reconcileMemberIds(group.nodeIds, inBounds);
+        if (result.changed) {
+            group.nodeIds = result.ids;
+            if (this._membershipBatch) this._membershipBatch.changed = true;
+            else this.syncGroupsToExtra();
         }
     },
 
@@ -3029,6 +3054,8 @@ const Workspace2CanvasGroups = {
             'box-sizing:border-box',
         ].join(';') + ';';
         span.replaceWith(input);
+        const editingBox = this.groupEls[group.id];
+        if (editingBox) editingBox._xzgRefs = null;
         input.focus(); input.select();
         let finished = false;
         const done = (cancel = false) => {
@@ -3212,8 +3239,6 @@ const Workspace2CanvasGroups = {
             // before the next gesture. Waiting for the 10-frame polling cadence
             // made a newly placed empty group feel detached/non-functional.
             self.syncNodeMembership(group, group.bounds);
-            const el = self.groupEls[group.id];
-            if (el) el._xzgSyncFrame = 10;
             self.syncGroupsToExtra();
             self.commitGroupChange(graph);
         });
@@ -3286,8 +3311,6 @@ const Workspace2CanvasGroups = {
             // ordinary group drag.
             groupStarts.forEach(({ group }) => {
                 self.syncNodeMembership(group, group.bounds);
-                const el = self.groupEls[group.id];
-                if (el) el._xzgSyncFrame = 10;
             });
             self.syncGroupsToExtra();
             self.commitGroupChange(graph);
@@ -3362,8 +3385,6 @@ const Workspace2CanvasGroups = {
                 self._suspendMembershipSync = false;
                 groupStarts.forEach(({ group }) => {
                     self.syncNodeMembership(group, group.bounds);
-                    const el = self.groupEls[group.id];
-                    if (el) el._xzgSyncFrame = 10;
                 });
                 self.syncGroupsToExtra();
                 self.commitGroupChange(graph);
@@ -3591,59 +3612,58 @@ const Workspace2CanvasGroups = {
         this.commitGroupChange(graph);
     },
 
-    _getGroupOutputNodes(group, graph = app?.graph) {
-        const never = globalThis.LiteGraph?.NEVER ?? 2;
-        return this._getGroupNodes(group, graph).filter(node => (
-            node.mode !== never && Boolean(node.constructor?.nodeData?.output_node)
-        ));
+    openExecutionPlan() {
+        this._executionPlanPanel ??= createGroupExecutionPlanPanel({ app, api, manager: this, t });
+        this._executionPlanPanel.open();
     },
 
-    async queueGroupOutputNodes(gid) {
-        const group = this.groups[gid];
-        const outputNodes = this._getGroupOutputNodes(group);
-        if (!outputNodes.length) {
-            await this.showNotice(t('groups.noOutputNodes'));
-            return;
+    _getGroupExecutionTargets(groupIds, graph = app?.graph) {
+        return resolveGroupExecutionTargets({ groups: this.groups, groupIds, graph });
+    },
+
+    _getGroupOutputNodes(group, graph = app?.graph) {
+        if (!group) return [];
+        const ids = resolveGroupQueueSelection(group.id, this.selectedGroupIds);
+        return this._getGroupExecutionTargets(ids, graph).map(target => target.node);
+    },
+
+    // Clicking a selected group with other selected groups submits their union.
+    // Clicking an unselected group still runs only that group. No canvas-node
+    // selection is changed to accomplish either action.
+    queueGroupOutputNodes(gid) {
+        return this.queueGroupsOutputNodes(resolveGroupQueueSelection(gid, this.selectedGroupIds));
+    },
+
+    async queueGroupsOutputNodes(groupIds) {
+        if (this._groupQueueSubmitting) {
+            await this.showNotice(t('groups.queueBusy'));
+            return { status: 'busy', executionIds: [] };
         }
-
+        if (!groupIds?.length || groupIds.some(id => !this.groups[id])) {
+            await this.showNotice(t('groups.noOutputNodes'));
+            return { status: 'empty', executionIds: [] };
+        }
+        this._groupQueueSubmitting = true;
         try {
-            // rgthree exposes this public queue helper on window. It performs
-            // the complete app.queuePrompt() lifecycle (including randomized
-            // seed controls), then limits prompt.output to the selected output
-            // nodes and their dependencies. Reusing it keeps the WorkspaceKit
-            // button behaviour identical to rgthree's proven context-menu item.
-            const rgthreeQueue = window.rgthree?.queueOutputNodes;
-            if (typeof rgthreeQueue === 'function') {
-                await rgthreeQueue.call(window.rgthree, outputNodes);
-                return;
-            }
-
-            // rgthree is optional. Without it, use ComfyUI's own command
-            // rather than submitting a hand-built API request. The command
-            // preserves the native queue lifecycle and sends only selected
-            // output nodes. Restore selection immediately after queueing so
-            // the group button does not disturb the user's canvas state.
-            const canvas = app?.canvas;
-            const command = app?.extensionManager?.command;
-            if (!canvas?.selectItems || typeof command?.execute !== 'function') {
-                await this.showNotice(t('groups.queueUnavailable'));
-                return;
-            }
-            const previousNodes = Object.values(canvas.selected_nodes || {}).filter(Boolean);
-            const previousGroup = canvas.selected_group;
-            try {
-                canvas.deselectAllNodes?.();
-                canvas.selectItems(outputNodes);
-                await command.execute('Comfy.QueueSelectedOutputNodes');
-            } finally {
-                canvas.deselectAllNodes?.();
-                if (previousNodes.length) canvas.selectItems(previousNodes);
-                canvas.selected_group = previousGroup;
-                canvas.setDirty?.(true, true);
-            }
+            // Submit against fresh geometry even if the bounded observation is
+            // not due yet (e.g. after an extension moves a node).
+            this._syncMembershipIndex(true);
+            const result = await submitGroupExecutionTargets(app, this._getGroupExecutionTargets(groupIds));
+            const notice = {
+                empty: 'groups.noOutputNodes',
+                'legacy-conflict': 'groups.queueConflict',
+                unavailable: 'groups.queueUnavailable',
+                busy: 'groups.queueBusy',
+                unconfirmed: 'groups.queueUnconfirmed',
+            }[result.status];
+            if (notice) await this.showNotice(t(notice));
+            return result;
         } catch (error) {
             console.error('[WorkspaceKit Canvas Groups] Queue group output nodes failed:', error);
-            await this.showNotice(t('groups.queueFailed'));
+            await this.showNotice(t('groups.queueUnconfirmed'));
+            return { status: 'unconfirmed', executionIds: [] };
+        } finally {
+            this._groupQueueSubmitting = false;
         }
     },
 

@@ -1,5 +1,271 @@
 # WorkspaceKit Testing Log
 
+## 2026-12-05 - WK Groups V2 P3: native tracked execution scheduler
+
+- Runtime: PC1 YAOx99, Core 0.46.0, Frontend 1.59.6, WK 0.2.6;
+  isolated CPU 8190 and existing isolated compatibility instance 8191.
+  No model/paid execution, new dependencies, Junction changes, main-service
+  restart, Git commit, push, or version bump.
+- `group-scheduler-native.js`: native app.queuePrompt retains exact identity
+  of the queueNodeIds array through native api.queuePrompt options. The
+  temporary API observer attributes only that owned array, validates the
+  target list/output keys and rechecks the graph guard before the actual
+  call; foreign requests are passed through untouched. Read the returned
+  prompt_id, never infer ownership from order, IDs' values, global queue
+  state or WS event timing. Restore the observer in finally (do not overwrite
+  a concurrent extension replacement). Unconfirmed submissions stop, no retry.
+  This is a version-tested scoped adapter, not a universal guarantee about
+  untested third-party wrappers.
+- `group-scheduler.js`: browser-session state machine with one owned in-flight
+  job, step order, repeat, loop, delay, disabled steps, error/uncertainty stop.
+  Wait for each exact job's terminal completed status before next submission.
+  Job monitor uses prompt_id-specific WebSocket wakeups and GET /api/jobs/{id}
+  status recovery (1s fallback polling, 20s unresolved status budget). Stop
+  uses POST /api/jobs/{id}/cancel only for the owned ID. UI reports accepted
+  cancellation request separately from terminal cancellation confirmation.
+- `group-scheduler-seeds.js`: default is native node control. Explicit
+  fixed/increment/randomize changes only the owned serialized API payload and
+  corresponding workflow metadata, not live widget values or foreign requests.
+  Use the target dependency closure and verified native integer seed/noise_seed
+  or PrimitiveInt.value control, safe integer bounds and positional/named
+  snapshot mapping. Fixed/increment track the previous explicit value per
+  dependency node/field across the plan; first increment uses current value.
+  Unsupported or ambiguous mappings refuse submission. Explicit subgraph
+  seed controls are not supported; native node setting remains available.
+  CPU numeric controls tested; actual image sampler models/other custom seed
+  controls not validated in this phase.
+- `group-scheduler-panel.js`: native canvas menu + official command
+  WorkspaceKit.CanvasGroups.ExecutionPlan; modeless plan editor with individual
+  and union steps, order/enable/remove, repeats, delays, loops, progress and
+  stop. Plan draft/session state is not persisted in workflow metadata and
+  never automatically resumes on refresh. Current limit: 100 steps,
+  repeat/loops 1..100, delay 0..3600 seconds, total <=1000 submissions.
+  Guard root graph, active workflow, group object identities and exact targets;
+  fresh P2 membership observations precede submission. No change to P1
+  individual/union queue button or canonical group persistence.
+- `node scripts/e2e/probe-group-scheduler-identity.mjs`: PASS, actual
+  concurrent identical-target requests processed in reverse order; object
+  identity yielded distinct actual returned IDs. Restored API method.
+- `node scripts/e2e/probe-group-scheduler-controls.mjs`: PASS, native
+  PrimitiveInt control fixed 71/71, increment 71/72, random different;
+  actual submitted workflow snapshot contained consistent positional/named
+  integer values. Do not assume all frontend versions freeze partial controls.
+- `node scripts/e2e/wk-group-scheduler.mjs`: PASS, real UI
+  add/reorder/disable/union/repeat/loop/delay; 8 native tracked jobs outputs
+  62,64,69,(62/393),66,68,73,(62/393). Verified backend create_time >=
+  previous execution_end_time, configured 1s delays >=900ms, no changes
+  to live fixed widget. Scoped random integers verified against actual output
+  and unrelated value 131; final run 32/841/347. Same-target foreign
+  submission not attributed; Stop during delay submits no next step;
+  divide-by-zero failure stops later steps. Zero page errors.
+- `node scripts/e2e/wk-group-scheduler-stress.mjs`: PASS, 100 real backend
+  jobs alternating A/B, 100 unique IDs, actual payload values 101..200,
+  exact output per job and no next-job-before-terminal violation.
+  Pending cancellation: independent arithmetic blocker remained running,
+  designated owned pending ID removed (404 afterward), independent sentinel
+  returned 155. No global interruption. Zero page errors.
+- `node scripts/e2e/wk-group-scheduler-boundaries.mjs`: PASS, actual
+  workflow switch during delay stops after one submission; actual 1800-node
+  arithmetic graph running job targeted Stop returned cancelled, independent
+  sentinel returned 23. Zero page errors.
+- `node scripts/e2e/wk-group-scheduler-compat.mjs`: PASS on actual
+  8191 compatibility plugins. rgthree active with seven LG modules blocked
+  in disposable browser: exact partial targets, outputs 74/76. With actual
+  LG and rgthree active: legacy-conflict, zero POST /prompt. No plugin
+  files/settings changed; zero page errors.
+- `node scripts/test-group-scheduler.mjs`: PASS (100 mock sequential tasks,
+  exact identity and restore, ambiguous responses, workflow guard, stop
+  races, failure, delays and scoped seed metadata). `npm.cmd test`: PASS,
+  123 JS contracts, 12 Python contracts, release-version check 0.2.6.
+  P1 real browser eight arithmetic target cases + empty-target protection
+  passed again. P4 broad historical workflow/interaction/version and
+  packaging regression still required.
+- Evidence in isolated lab: `p3-native-identity.json`,
+  `p3-native-control.json`, `p3-scheduler-results.json`,
+  `p3-execution-plan.png`, `p3-scheduler-stress.json`,
+  `p3-scheduler-boundaries.json`, `compat/p3-compat-results.json`.
+  P3 target-version implementation and CPU acceptance complete; no formal
+  deployment. P4 retains small-zoom overlap, motion-performance comparison,
+  full historical regression, and release decision gates.
+
+## 2026-12-05 - WK Groups V2 P2: shared geometry and static paint
+
+- Runtime: PC1 YAOx99, Core 0.46.0, Frontend 1.59.6, WK 0.2.6,
+  CPU-only 8190. Existing Junctions and isolated P0 lab preserved. Confirmed
+  workflow root and actual installed frontend before changes. No model, paid
+  execution, shared dependency change, main-service restart or release.
+- `group-membership-index.js`: graph identity/version/count hints plus bounded
+  160 ms compatibility observation. Measure visual geometry once per node per
+  observation; compare copied rects and live object identity, dirty only groups
+  affected by old/new centres, member changes or group bounds. Reconcile using
+  the existing centre rule. Batch persistence on actual membership changes.
+  Direct drag/resize commit still resolves fresh bounds synchronously.
+  Force a fresh observation before P1 group submission. Keep canonical
+  graph.extra.xzgGroups and existing serialization/recovery contracts.
+- `group-paint-state.js`: element-owned paint key covers live bounds/viewport,
+  mode/palette/style, selection, hover/resize visibility, rename input,
+  target availability and cached references. Skip identical static paint;
+  animated groups still update per frame. DOM refs invalidated on rename/rebuild.
+  Preserve stationary-pointer geometric hit and hover checks. Native root
+  getNodeById limits hovered-group execution resolution to member IDs.
+- `node scripts/e2e/wk-group-performance.mjs before-v2` and
+  `node scripts/e2e/wk-group-performance.mjs candidate-r1`: PASS.
+  Same fixtures (P0 numeric workflow), headless Chromium 1600x1000, ~2 s
+  observation per idle/hover scenario, after initial settle. Method times
+  include instrumentation, and nested inclusive times must not be summed.
+  Per-node instrumentation adds overhead to the baseline; do not claim the
+  percentage is whole browser/PC CPU improvement.
+
+  | Nodes / groups | Idle updatePositions ms before / after | Hover ms before / after | Idle visual bounds calls before / after | Idle sync/style calls before -> after |
+  | --- | --- | --- | --- | --- |
+  | 100 / 10 | 149.2 / 9.9 | 175.0 / 21.6 | 12000 / 1200 | 120/1200 -> 0/0 |
+  | 500 / 30 | 566.4 / 30.4 | 606.9 / 53.9 | 180000 / 6000 | 360/3630 -> 0/0 |
+  | 1000 / 60 | 1201.8 / 56.3 | 1253.2 / 106.6 | 540000 / 12000 | 540/5640 -> 0/0 |
+
+  1000-node idle frame p95 66.7 -> 16.8 ms; hover 66.7 -> 16.7 ms.
+  All membership counts exact, no page errors. Approximately 12 shared
+  observations in 2 seconds, not zero graph reads. First baseline attempt
+  intercepted the toolbar on header hover; fixed the benchmark to move
+  a genuine pointer inside the group body. Preserved original P0 report.
+- `node scripts/e2e/wk-group-performance-interaction.mjs`: PASS, 18/18
+  (Legacy and Nodes 2.0, nine each). Real group header drag, real SE resize,
+  wheel zoom, native viewport pan, direct external-style node movement
+  A -> B (only these two groups reconciled, unrelated C not touched), node
+  deletion, rename via real unobstructed pointer click, animated rainbow
+  (15 distinct colors in 15 samples), native serialize/reload. Zero page
+  errors. Small zoom 0.825 exposed overlap of NW resize handle and rename
+  button center; an actual exposed button hit point passed. Existing
+  control geometry not redesigned in P2; review overlap at full UI gate.
+- `node scripts/e2e/wk-group-native-queue.mjs`: PASS, all eight P1 real
+  arithmetic requests and empty-target protection rechecked after the index
+  and native lookup change. No unrelated output or selection change.
+- `node scripts/e2e/wk-group-official-save-refresh.mjs`: PASS. First attempt
+  created the isolated fixture but timed out before opening it: test used
+  immediate folder.count() during asynchronous provider load. Wait for the
+  actual folder/disclosure before clicking, preserving all assertions.
+  Official save to disk, F5/reopen, rename/undo/redo, WK/native conversion
+  undo/redo, ungroup/delete undo/redo, save empty/F5 all passed. Successful
+  fixture moved to isolated WK trash. Failed fixture
+  `__WK_TEST__/wk-group-official-save-1796479050432.json` retained.
+- `npm.cmd test`: PASS, 122 JS contracts, 12 Python contracts, 158 frontend
+  syntax checks and version 0.2.6. Added geometry/paint invalidation
+  contract, updated existing source-boundary assertions to the same
+  cached-ref/measurement contracts; scaling and centre-point assertions
+  unchanged. No dependency installation.
+- Local P0 lab evidence: `p2-performance-before-v2.json`,
+  `p2-performance-candidate-r1.json`, `p2-interaction-results.json`.
+  Target-version P2 stationary/hover performance and interaction gates
+  passed. No paired large-motion performance benchmark or visible desktop
+  CPU measurement; full compatibility and release gate remain P4.
+  P3 scheduler/identity/seed work has not started. No commit/push.
+
+## 2026-12-05 - WK Groups V2 P1: native execution engine
+
+- Runtime: PC1 test package only; Core 0.46.0 / Frontend 1.59.6 / WK 0.2.6.
+  Existing P0 CPU instance on 8190, plus visible-CMD CPU/offline compatibility
+  instance on 8191 with separate physical compat/user/input/output/temp.
+  Both /workspace2/workflows roots verified before browser tests. No main
+  instance, shared data links, Core, dependencies, or model/paid execution touched.
+- Implementation: `entry/canvas-groups/group-execution.js` resolves root group
+  membership and fully nested descendants, unique leaf execution IDs including
+  subgraph paths, excludes disabled/bypassed and ordinary virtual leaves,
+  and submits the union once through native `app.queuePrompt(0, 1, {queueNodeIds})`.
+  No selection/mode mutation, prompt rewrite, or global queue hook.
+  Shift-select multiple WK frames and click a selected frame's queue button
+  to submit their union; unselected frame button stays single. Tooltip and
+  availability use the same target resolver. Exact legacy LG conflict guard
+  and busy/ambiguous result handling; no automatic retry or claimed prompt ID.
+- `npm.cmd test`: PASS, 121 JavaScript contract files, 12 Python contract
+  files, 156 frontend module syntax checks, version 0.2.6. New unit
+  test covers nested groups, overlapping exclusion, repeated subgraph
+  instances, nested subgraphs, disabled/bypass/virtual, empty, compatibility
+  and ambiguous responses. Existing action-icon and module identity tests pass.
+- `node scripts/e2e/wk-group-native-queue.mjs`: PASS; eight actual button
+  submissions, precise partial_execution_targets, unique response prompt IDs,
+  correct history outputs and unchanged canvas selection: A=62, B=67,
+  A+C=62/393, unselected B=67, bypassed A leaves C=393, disabled C leaves
+  A=62, parent+child dedup A=62, native subgraph output 9:8=393 with
+  upstream arithmetic outside the subgraph. Disabled subgraph output returns
+  empty + notice. Final run zero page errors. Initial multi-selection test
+  hit native toolbar overlap; fixture relocated without UI changes.
+- Native subgraph bug investigation: first arithmetic-in-subgraph probe
+  excluded the virtual native wrapper; official SubgraphNode marks itself
+  virtual, so expand before filtering ordinary virtual leaves. Corrected
+  probe submitted 9:8 and returned 393, but conversion of connected
+  Math Expression emitted NullGraphError in native autogrowInputDisconnected.
+  `node scripts/e2e/probe-native-autogrow-subgraph.mjs` blocked all 157 WK
+  module requests in a disposable context, verified WK manager absent, and
+  reproduced the identical exception during native conversion. Core/Frontend
+  not patched. Final acceptance uses native conversion of the preview leaf
+  with formula dependency outside, not a waived page-error assertion.
+- `node scripts/e2e/wk-group-native-queue-compat.mjs`: PASS on 8191 with
+  actual installed rgthree/LG. First browser suppressed seven LG frontend
+  modules; rgthree active, native targets ["3"], result 74 and no unrelated
+  output. Second browser loaded both actual plugins, detected four exact LG
+  extension names; returned legacy-conflict + notice with zero POST /prompt.
+  No page errors in either context. LG files/install unchanged; guard does
+  not claim unknown extensions or later versions are safe.
+- Local evidence: P0 lab `p1-browser-results.json`, `p1-native-queue.png`,
+  `p1-native-autogrow-diagnostic.json`, `compat/p1-compat-results.json`.
+  P1 target-version execution acceptance complete; performance, native seed
+  lifecycle, reliable production request-to-prompt correlation, scheduler,
+  and full historical workflow regression remain later phase gates.
+  No commit/push/version bump or formal deployment.
+
+## 2026-12-05 - WK Groups V2 P0: native CPU numeric proof and baseline
+
+- PC1 YAOx99, baseline 163e05f, WK 0.2.6, Core 0.46.0, installed/required
+  Frontend 1.59.6, embedded Python 3.12.10, CPU-only. Started visible CMD
+  on test port 8190; only WK custom node was whitelisted, offline, assets
+  disabled. Existing Junctions and shared Python were preserved. Test arguments
+  redirected user/input/output/temp into a new physical lab; GET
+  /workspace2/workflows confirmed the isolated root before fixture work.
+- Lab: the existing ComfyUI_test/_wk_validation/groups-v2-p0-20261205 directory.
+  run_cpu.bat is the additive CPU launcher (not a replacement for the normal
+  test launcher). Run the following scripts only with this isolated instance:
+  probe_numeric.py and probe_cancel.py using the existing embedded Python;
+  probe_browser.mjs and probe_performance.mjs using Node and the existing
+  repo Playwright installation. No model or paid/external API execution.
+- Backend probe: 7/7 real arithmetic cases PASS. A=20; B cross-group=27;
+  A+C=24/336; identical repeat=24/336 (all six target/dependency nodes cached,
+  zero executed); changed A=26; division by zero produced execution_error;
+  independent C after failure=345. Verified prompt IDs, WebSocket terminal
+  events, history values, actual executed nodes, and no-op cancellation of
+  completed/unknown IDs. Evidence: backend_results.json.
+- Browser probe: 3/3 PASS. Real WK A/B/C memberships were 1,2,3 / 4,5 / 6,7,8,
+  with output IDs 3/5/8. Existing WK A entry=42, native B=47, native
+  A+C=42/363; exact POST partial targets, response prompt IDs and history
+  verified. No page errors. Browser response capture is instrumentation;
+  native app.queuePrompt returns a boolean, so production prompt identity
+  correlation is not yet implemented. numeric_workflow.json is an actual
+  serialized three-group workflow; browser_results.json holds evidence.
+- Cancellation: 600 independent arithmetic chains (1,800 nodes) kept one
+  job running while two jobs queued. Targeted pending cancel returned true
+  and had no history; targeted running cancel returned true and emitted
+  execution_interrupted; the third job returned 155. cancel_results.json.
+- Stationary performance baseline (actual headless Chromium, 1600x1000,
+  zoom 0.6, approximately 2 s per case, no pointer hover or interaction;
+  JS inclusive method elapsed time, not total browser CPU):
+  
+  | Nodes / groups | Member sync calls / ms | Style calls | updatePositions calls / ms | frame p95 |
+  | --- | --- | --- | --- | --- |
+  | 100 / 10 | 120 / 10.7 | 1180 | 118 / 110.1 | 16.7 ms |
+  | 500 / 30 | 360 / 84.5 | 3600 | 120 / 343.8 | 16.7 ms |
+  | 1000 / 60 | 720 / 294.3 | 7200 | 120 / 837.7 | 16.7 ms |
+  
+  All node/group membership counts matched the fixtures. Measured method time
+  is inclusive; don't sum nested methods. Idle scans and style updates are
+  confirmed, but the measured frame cadence did not degrade in this headless
+  scenario. Do not extrapolate these timings to GPU/visible desktop or claim
+  a speedup before comparing the same fixtures. performance_baseline.json.
+- P0 verified core execution/cancellation and the stationary baseline; P1
+  can use native partial targets for root-group execution. Still pending:
+  subgraph/nested/bypass output resolution, production request-id/prompt-id
+  correlation and concurrent submissions, native seed widgets, third-party
+  coexistence, drag/pan/zoom benchmarks, scheduler and full legacy regressions.
+  No production implementation, version change, commit or push in this P0
+  evidence batch. Do not label Groups V2 released or fully accepted.
+
 ## 2026-11-27 - Retire WK Theme without changing native appearance
 
 - Scope: remove the global WK Theme editor, built-in provider, storage and migration endpoints, Shift+5 binding, tab/settings controls and dedicated translations/tests. Preserve Layout, panel appearance, native ComfyUI palette/settings, core node IDs, shared Provider contracts and historical provenance.

@@ -4,7 +4,7 @@ import { pinyin as pinyinPro } from "./pinyin-pro.esm.js";
 // browser can retain a failed ES-module evaluation for the old query key; a
 // fresh key lets a normal page refresh fetch the repaired module and preserves
 // the independent sidebar-registration boundary in this entry module.
-import { workspace2CanvasGroups } from "./workspace2_canvas_groups.js?v=20260922_group_refresh_recovery_r1";
+import { workspace2CanvasGroups } from "./workspace2_canvas_groups.js?v=20261205_groups_p3_r1";
 import { installRgthreeFastGroupsBridge } from "./integrations/rgthree-fast-groups.js?v=20260804_native_group_color_r1";
 import { publishWorkspaceKitPanelApi, registerPendingWorkspaceKitPanelProviders } from "./integrations/panel-api.js";
 import { getBuiltinWorkspaceKitProviders } from "./integrations/builtin-provider-registration.js";
@@ -9324,6 +9324,11 @@ app.registerExtension({
   name: EXTENSION_NAME,
   commands: [
     {
+      id: "WorkspaceKit.CanvasGroups.ExecutionPlan",
+      label: "WorkspaceKit: Group execution plan",
+      function: () => workspace2CanvasGroups.openExecutionPlan(),
+    },
+    {
       id: "Workspace2.CanvasGroups.CreateGroup",
       label: "WorkspaceKit: Create canvas group",
       function: () => {
@@ -9344,6 +9349,10 @@ app.registerExtension({
   getCanvasMenuItems() {
     return [
       null,
+      {
+        content: `${WORKSPACE2_MENU_MARK}${menuLabel("groups.plan.title", "Group execution plan")}`,
+        callback: () => workspace2CanvasGroups.openExecutionPlan(),
+      },
       {
         content: `${WORKSPACE2_MENU_MARK}${menuLabel("groups.menuCreateSelected", "Group Selected Nodes")}`,
         callback: () => {

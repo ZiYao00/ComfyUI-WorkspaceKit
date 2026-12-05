@@ -8,10 +8,15 @@
 
 ### Added
 
+- Added the unreleased Groups V2 browser-session execution plan, with ordered and union steps, repeats, delays, loops, native/scoped integer controls, exact job identity tracking and targeted stop. Validated with CPU arithmetic workflows on Core 0.46.0 / Frontend 1.59.6. Explicit seed strategies are limited to supported root integer controls; plans do not auto-resume after refresh.
+
 - Integrated **Layout V2** into the main plugin with one pure Layout Engine, stable `workspacekit.layout.*` commands, visual-bound alignment, three-item distribution, non-negative fixed spacing, logical node-size matching, one-transaction apply/rollback, a WorkspaceKit-UI-Kit panel, and a compact eight-command topbar.
 - Added WorkspaceKit Group LayoutTargets so Groups can participate in alignment, distribution, and fixed spacing together with normal/collapsed Nodes; group-controlled nodes are de-duplicated and Group/member movement shares one rollbackable transaction plan.
 
 ### Changed
+
+- Groups V2 uses native partial execution for single and union group targets, including nested frames and subgraph output paths, instead of temporary canvas selection or an optional third-party queue helper. Known legacy LG queue conflicts are blocked before submission.
+- Shared geometry observation, affected-group reconciliation and static paint invalidation reduce redundant canvas-group work while preserving existing membership, selection, animation and workflow persistence contracts.
 
 - Relicensed ComfyUI WorkspaceKit from MIT to **GNU GPL version 3 only (GPL-3.0-only)** as the foundation for merging WK Layout and WK Theme into the main plugin. Existing third-party components retain their original compatible license notices and attribution.
 - Unified Layout no longer uses the former NodeAligner Shadow-DOM command bridge, standalone/Vendor UI, legacy floating toolbar modes, or permanent canvas polling. Old presentation preferences are mapped non-destructively to the new topbar preference, and old standalone Layout sidebar registrations are suppressed at runtime without deleting their plugin files. The retired standalone Theme is not an active dependency; WorkspaceKit no longer manages its sidebar registration.

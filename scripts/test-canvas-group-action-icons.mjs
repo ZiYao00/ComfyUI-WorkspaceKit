@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const source = await readFile(new URL("../entry/workspace2_canvas_groups.js", import.meta.url), "utf8");
-const scaleStart = source.indexOf("const delBtn = el.querySelector('.xzg-delete-btn')");
-const scaleEnd = source.indexOf("['xzg-border-left', 'xzg-border-right']", scaleStart);
+// P2 resolves static DOM references once per element. Keep the complete
+// scaling contract bounded by the equivalent cached-reference call sites.
+const scaleStart = source.indexOf("const delBtn = paintRefs.delBtn;");
+const scaleEnd = source.indexOf("paintRefs.borders.forEach", scaleStart);
 assert.ok(scaleStart >= 0 && scaleEnd > scaleStart, "header-control scaling boundary must exist");
 const scaling = source.slice(scaleStart, scaleEnd);
 

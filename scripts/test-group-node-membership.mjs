@@ -126,7 +126,8 @@ assert.match(
 const syncMatch = groups.match(/syncNodeMembership\(group, bounds\) \{([\s\S]*?)\n    \},/);
 assert.ok(syncMatch, "syncNodeMembership body found");
 const syncBody = syncMatch[1];
-assert.match(syncBody, /const nodeBounds = this\.nodeVisualBounds\(n\)/, "membership must use the shared visual-bounds resolver");
+assert.match(syncBody, /const nodeBounds = records \? records\.get\(String\(n\.id\)\)\?\.bounds : this\.nodeVisualBounds\(n\)/, "membership must reuse the shared observation, or resolve fresh visual bounds at a direct gesture commit");
+assert.match(groups, /this\._membershipIndex\.observe\(graph, this\.groups, n => this\.nodeVisualBounds\(n\), now\)/, "shared membership observations must measure the identical visual bounds");
 assert.match(syncBody, /isNodeInsideGroup\(bounds, nodeBounds\)/, "membership must use the shared centre-point rule");
 assert.doesNotMatch(syncBody, /retainedOverlapThreshold/, "the 20% anti-jitter rule must be gone");
 assert.doesNotMatch(syncBody, /_getOverlapRatio/, "membership must not consult area overlap");
